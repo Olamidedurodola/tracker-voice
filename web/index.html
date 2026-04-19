@@ -1,28 +1,18 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <meta name="description" content="Voice speed tracker that announces speed changes and overspeeding alerts.">
+  <meta name="theme-color" content="#1A237E">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Tracker Voice">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
@@ -31,16 +21,238 @@
 
   <title>Tracker Voice</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    .tv-install {
+      position: fixed;
+      z-index: 9999;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      box-sizing: border-box;
+    }
+    .tv-install *, .tv-install *::before, .tv-install *::after { box-sizing: border-box; }
+
+    /* Android / desktop top banner */
+    #tv-banner {
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      max-width: 560px;
+      margin: 0 auto;
+      background: #ffffff;
+      color: #0f172a;
+      border-radius: 16px;
+      padding: 12px 14px;
+      display: none;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+    }
+    #tv-banner.show { display: flex; }
+    #tv-banner .tv-logo {
+      width: 44px; height: 44px;
+      border-radius: 12px;
+      background: #e8eaf6;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    #tv-banner .tv-logo img { width: 36px; height: 36px; border-radius: 8px; }
+    #tv-banner .tv-text { flex: 1; min-width: 0; }
+    #tv-banner .tv-title { font-weight: 700; font-size: 15px; }
+    #tv-banner .tv-sub { font-size: 12px; color: #475569; margin-top: 2px; }
+    #tv-banner .tv-actions { display: flex; gap: 8px; align-items: center; }
+    #tv-banner button {
+      border: 0;
+      font-weight: 600;
+      font-size: 14px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    #tv-banner .tv-later {
+      background: transparent;
+      color: #475569;
+    }
+    #tv-banner .tv-install-btn {
+      background: #1A237E;
+      color: #ffffff;
+    }
+    #tv-banner .tv-install-btn:hover { background: #283593; }
+
+    /* iOS bottom sheet */
+    #tv-sheet-backdrop {
+      inset: 0;
+      background: rgba(0,0,0,0.35);
+      display: none;
+    }
+    #tv-sheet-backdrop.show { display: block; }
+    #tv-sheet {
+      left: 0; right: 0; bottom: 0;
+      background: #ffffff;
+      color: #0f172a;
+      border-top-left-radius: 20px;
+      border-top-right-radius: 20px;
+      padding: 18px 18px 28px;
+      display: none;
+      animation: tv-slide-up 260ms ease-out;
+    }
+    #tv-sheet.show { display: block; }
+    @keyframes tv-slide-up {
+      from { transform: translateY(100%); }
+      to { transform: translateY(0); }
+    }
+    #tv-sheet .tv-sheet-head {
+      display: flex; align-items: flex-start; gap: 12px;
+    }
+    #tv-sheet .tv-logo {
+      width: 48px; height: 48px;
+      border-radius: 12px;
+      background: #e8eaf6;
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    #tv-sheet .tv-logo img { width: 40px; height: 40px; border-radius: 8px; }
+    #tv-sheet .tv-sheet-text { flex: 1; }
+    #tv-sheet .tv-sheet-title { font-weight: 700; font-size: 17px; }
+    #tv-sheet .tv-sheet-sub { font-size: 13px; color: #475569; margin-top: 4px; }
+    #tv-sheet .tv-close {
+      background: transparent; border: 0; font-size: 22px;
+      color: #64748b; cursor: pointer; line-height: 1; padding: 4px 8px;
+    }
+    #tv-sheet .tv-steps {
+      margin-top: 14px;
+      background: #f1f5f9;
+      border-radius: 14px;
+      padding: 12px;
+    }
+    #tv-sheet .tv-step {
+      display: flex; align-items: flex-start; gap: 10px;
+      padding: 8px 4px;
+      font-size: 14px;
+      color: #1e293b;
+    }
+    #tv-sheet .tv-step-num {
+      width: 26px; height: 26px; border-radius: 999px;
+      background: #e0e7ff; color: #1A237E;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 700; font-size: 13px;
+      flex-shrink: 0;
+    }
+    #tv-sheet .tv-later-btn {
+      margin-top: 12px;
+      width: 100%;
+      background: #f1f5f9;
+      color: #334155;
+      border: 0;
+      padding: 12px;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
 
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
+  <!-- Install prompts -->
+  <div id="tv-banner" class="tv-install" role="dialog" aria-label="Install Tracker Voice">
+    <div class="tv-logo"><img src="icons/Icon-192.png" alt=""></div>
+    <div class="tv-text">
+      <div class="tv-title">Install Tracker Voice</div>
+      <div class="tv-sub">Add to home screen for the best experience</div>
+    </div>
+    <div class="tv-actions">
+      <button class="tv-later" id="tv-banner-later">Later</button>
+      <button class="tv-install-btn" id="tv-banner-install">Install</button>
+    </div>
+  </div>
+
+  <div id="tv-sheet-backdrop" class="tv-install" aria-hidden="true"></div>
+  <div id="tv-sheet" class="tv-install" role="dialog" aria-label="Install on iPhone">
+    <div class="tv-sheet-head">
+      <div class="tv-logo"><img src="icons/Icon-192.png" alt=""></div>
+      <div class="tv-sheet-text">
+        <div class="tv-sheet-title">Add Tracker Voice to Home Screen</div>
+        <div class="tv-sheet-sub">Get the full app experience on your iPhone!</div>
+      </div>
+      <button class="tv-close" id="tv-sheet-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="tv-steps">
+      <div class="tv-step"><div class="tv-step-num">1</div><div>Tap the <b>Share</b> button <span aria-hidden="true">⎙</span> at the bottom of Safari</div></div>
+      <div class="tv-step"><div class="tv-step-num">2</div><div>Scroll down and tap <b>"Add to Home Screen"</b></div></div>
+      <div class="tv-step"><div class="tv-step-num">3</div><div>Tap <b>Add</b> — and you're done! 🎉</div></div>
+    </div>
+    <button class="tv-later-btn" id="tv-sheet-later">Maybe Later</button>
+  </div>
+
+  <script>
+    (function () {
+      var DISMISS_KEY = 'tv-install-dismissed-at';
+      var DISMISS_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+      function isStandalone() {
+        return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+          || window.navigator.standalone === true;
+      }
+      function isIos() {
+        return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+      }
+      function recentlyDismissed() {
+        var t = parseInt(localStorage.getItem(DISMISS_KEY) || '0', 10);
+        return t && (Date.now() - t) < DISMISS_MS;
+      }
+      function dismiss() {
+        localStorage.setItem(DISMISS_KEY, Date.now().toString());
+      }
+      function hideAll() {
+        document.getElementById('tv-banner').classList.remove('show');
+        document.getElementById('tv-sheet').classList.remove('show');
+        document.getElementById('tv-sheet-backdrop').classList.remove('show');
+      }
+
+      if (isStandalone() || recentlyDismissed()) return;
+
+      // Android / desktop: wait for beforeinstallprompt
+      var deferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        deferredPrompt = e;
+        setTimeout(function () {
+          document.getElementById('tv-banner').classList.add('show');
+        }, 1500);
+      });
+
+      document.getElementById('tv-banner-install').addEventListener('click', function () {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.then(function (choice) {
+          hideAll();
+          if (choice.outcome !== 'accepted') dismiss();
+          deferredPrompt = null;
+        });
+      });
+      document.getElementById('tv-banner-later').addEventListener('click', function () {
+        hideAll();
+        dismiss();
+      });
+
+      window.addEventListener('appinstalled', function () {
+        hideAll();
+      });
+
+      // iOS: show bottom sheet with instructions
+      if (isIos()) {
+        setTimeout(function () {
+          document.getElementById('tv-sheet').classList.add('show');
+          document.getElementById('tv-sheet-backdrop').classList.add('show');
+        }, 1500);
+      }
+      function closeSheet() { hideAll(); dismiss(); }
+      document.getElementById('tv-sheet-close').addEventListener('click', closeSheet);
+      document.getElementById('tv-sheet-later').addEventListener('click', closeSheet);
+      document.getElementById('tv-sheet-backdrop').addEventListener('click', closeSheet);
+    })();
+  </script>
+
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
