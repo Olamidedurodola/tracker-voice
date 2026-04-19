@@ -1,16 +1,28 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_background_service/flutter_background_service.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'background_service.dart';
 import 'contact_dialog.dart';
 import 'disclaimer_dialog.dart';
 import 'speed_limit_service.dart';
 
-void main() {
+bool get _canRunBackground => !kIsWeb && Platform.isAndroid;
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (_canRunBackground) {
+    await initializeBackgroundService();
+  }
   runApp(const TrackerVoiceApp());
 }
 
@@ -62,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefAuto = 'auto_mode';
   static const _prefDisclaimer = 'disclaimer_accepted_v1';
   static const _prefWakeOnDrive = 'wake_on_drive';
+  static const _prefBgMode = 'background_mode';
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 10);
   static const _autoMaxInterval = Duration(seconds: 60);
@@ -80,6 +93,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int? _limitKmh;
   bool _autoMode = true;
   bool _wakeOnDrive = false;
+  bool _bgMode = false;
+  StreamSubscription? _bgTickSub;
   int _fastReadings = 0;
   double _currentSpeed = 0;
   DateTime? _lastOverspeedAnnouncement;
@@ -105,8 +120,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final savedLimit = _prefs!.getInt(_prefLimitKmh);
     final auto = _prefs!.getBool(_prefAuto) ?? true;
     final wake = _prefs!.getBool(_prefWakeOnDrive) ?? false;
+    final bg = _prefs!.getBool(_prefBgMode) ?? false;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
+    // If the service is already running (app reopened while service alive),
+    // reflect that and re-subscribe to its ticks.
+    if (_canRunBackground && bg) {
+      final running = await FlutterBackgroundService().isRunning();
+      if (running) {
+        _bgMode = true;
+        _subscribeBgTicks();
+      }
+    }
     setState(() {
       _unit = SpeedUnit.values[unitIdx];
       _limitKmh = savedLimit;
@@ -115,8 +140,101 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
-    } else if (_wakeOnDrive) {
+    } else if (_wakeOnDrive && !_bgMode) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _startIdleWatcher());
+    }
+  }
+
+  void _subscribeBgTicks() {
+    _bgTickSub?.cancel();
+    _bgTickSub = FlutterBackgroundService().on('tick').listen((data) {
+      if (!mounted || data == null) return;
+      final s = data['speed'];
+      if (s is int) {
+        setState(() {
+          _currentSpeed = s.toDouble();
+          _tracking = true;
+          _status = 'Background tracking…';
+        });
+      }
+    });
+  }
+
+  Future<void> _pushSettingsToService() async {
+    if (!_bgMode) return;
+    FlutterBackgroundService().invoke('updateSettings', {
+      'unitIdx': _unit.index,
+      'limitKmh': _limitKmh,
+    });
+  }
+
+  Future<void> _setBgMode(bool on) async {
+    if (!_canRunBackground) return;
+    if (on) {
+      // Must have location permission first
+      final ok = await _ensurePermission();
+      if (!ok) return;
+      // Overlay permission (SYSTEM_ALERT_WINDOW)
+      final hasOverlay = await FlutterOverlayWindow.isPermissionGranted();
+      if (!hasOverlay) {
+        await FlutterOverlayWindow.requestPermission();
+        final nowHas = await FlutterOverlayWindow.isPermissionGranted();
+        if (!nowHas) {
+          if (mounted) {
+            setState(() =>
+                _status = 'Overlay permission needed for background mode');
+          }
+          return;
+        }
+      }
+      // Android 13+ notification permission
+      await Permission.notification.request();
+      // Stop foreground tracking if active — service will take over
+      if (_tracking) await _stop();
+      await _stopIdleWatcher();
+      await _prefs?.setBool(_prefBgMode, true);
+      setState(() => _bgMode = true);
+      final started = await FlutterBackgroundService().startService();
+      if (!started) {
+        if (mounted) {
+          setState(() {
+            _bgMode = false;
+            _status = 'Could not start background service';
+          });
+        }
+        await _prefs?.setBool(_prefBgMode, false);
+        return;
+      }
+      _subscribeBgTicks();
+      await _pushSettingsToService();
+      // Float the overlay pill
+      try {
+        await FlutterOverlayWindow.showOverlay(
+          enableDrag: true,
+          overlayTitle: 'Tracker Voice',
+          overlayContent: 'Speed',
+          flag: OverlayFlag.defaultFlag,
+          visibility: NotificationVisibility.visibilityPublic,
+          positionGravity: PositionGravity.auto,
+          height: 90,
+          width: 260,
+        );
+      } catch (_) {}
+    } else {
+      await _bgTickSub?.cancel();
+      _bgTickSub = null;
+      FlutterBackgroundService().invoke('stopService');
+      try {
+        await FlutterOverlayWindow.closeOverlay();
+      } catch (_) {}
+      await _prefs?.setBool(_prefBgMode, false);
+      setState(() {
+        _bgMode = false;
+        _tracking = false;
+        _currentSpeed = 0;
+        _status = _wakeOnDrive ? 'Watching for motion…' : 'Tap Start to begin';
+      });
+      if (_wakeOnDrive) _startIdleWatcher();
     }
   }
 
@@ -147,6 +265,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _posSub?.cancel();
     _idleSub?.cancel();
+    _bgTickSub?.cancel();
     WakelockPlus.disable();
     super.dispose();
   }
@@ -343,6 +462,7 @@ class _HomeScreenState extends State<HomeScreen> {
           _autoStatus = AutoStatus.found;
         });
         await _prefs?.setInt(_prefLimitKmh, result.limitKmh!);
+        await _pushSettingsToService();
       }
     } finally {
       _autoInFlight = false;
@@ -357,6 +477,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _setUnit(SpeedUnit u) async {
     setState(() => _unit = u);
     await _prefs?.setInt(_prefUnit, u.index);
+    await _pushSettingsToService();
   }
 
   Future<void> _setAutoMode(bool on) async {
@@ -414,6 +535,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _prefs?.setInt(_prefLimitKmh, kmh);
       await _prefs?.setBool(_prefAuto, false);
     }
+    await _pushSettingsToService();
   }
 
   @override
@@ -547,6 +669,22 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                     ),
+                    if (_canRunBackground)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Flexible(
+                            child: Text(
+                              'Background mode (overlay on Maps)',
+                              style: TextStyle(fontSize: 16),
+                            ),
+                          ),
+                          Switch(
+                            value: _bgMode,
+                            onChanged: _setBgMode,
+                          ),
+                        ],
+                      ),
                     const Divider(height: 24),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -572,9 +710,11 @@ class _HomeScreenState extends State<HomeScreen> {
             Text(_status, textAlign: TextAlign.center),
             const SizedBox(height: 12),
             FilledButton.icon(
-              onPressed: _toggleTracking,
+              onPressed: _bgMode ? null : _toggleTracking,
               icon: Icon(_tracking ? Icons.stop : Icons.play_arrow),
-              label: Text(_tracking ? 'Stop' : 'Start'),
+              label: Text(_bgMode
+                  ? 'Background service running'
+                  : (_tracking ? 'Stop' : 'Start')),
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),

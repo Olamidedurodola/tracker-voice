@@ -47,3 +47,8 @@ app.*.map.json
 # Large installers / downloads that shouldn't be committed
 *.exe
 android-studio-*
+
+# Local helper scripts
+_install_cmdline_tools.ps1
+.claude/
+.metadata
