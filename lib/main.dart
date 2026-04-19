@@ -61,20 +61,27 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefLimitKmh = 'limit_kmh';
   static const _prefAuto = 'auto_mode';
   static const _prefDisclaimer = 'disclaimer_accepted_v1';
+  static const _prefWakeOnDrive = 'wake_on_drive';
   static const _announceDelta = 5;
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 30);
   static const _autoMaxInterval = Duration(minutes: 2);
   static const _autoMinMoveMeters = 50.0;
+  // Motion threshold: sustained speed > this km/h for N consecutive readings.
+  static const _wakeSpeedKmh = 12.0;
+  static const _wakeReadingsNeeded = 3;
 
   final FlutterTts _tts = FlutterTts();
   final SpeedLimitService _limitService = SpeedLimitService();
   StreamSubscription<Position>? _posSub;
+  StreamSubscription<Position>? _idleSub;
   SharedPreferences? _prefs;
 
   SpeedUnit _unit = SpeedUnit.kmh;
   int? _limitKmh;
   bool _autoMode = true;
+  bool _wakeOnDrive = false;
+  int _fastReadings = 0;
   double _currentSpeed = 0;
   double _lastAnnouncedSpeed = 0;
   DateTime? _lastOverspeedAnnouncement;
@@ -99,15 +106,19 @@ class _HomeScreenState extends State<HomeScreen> {
     final unitIdx = _prefs!.getInt(_prefUnit) ?? 0;
     final savedLimit = _prefs!.getInt(_prefLimitKmh);
     final auto = _prefs!.getBool(_prefAuto) ?? true;
+    final wake = _prefs!.getBool(_prefWakeOnDrive) ?? false;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     setState(() {
       _unit = SpeedUnit.values[unitIdx];
       _limitKmh = savedLimit;
       _autoMode = auto;
+      _wakeOnDrive = wake;
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
+    } else if (_wakeOnDrive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startIdleWatcher());
     }
   }
 
@@ -119,6 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (accepted == true) {
       await _prefs?.setBool(_prefDisclaimer, true);
+      if (_wakeOnDrive && !_tracking) _startIdleWatcher();
     }
   }
 
@@ -136,8 +148,64 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _posSub?.cancel();
+    _idleSub?.cancel();
     WakelockPlus.disable();
     super.dispose();
+  }
+
+  Future<void> _startIdleWatcher() async {
+    if (_idleSub != null || _tracking) return;
+    final ok = await _ensurePermission(silent: true);
+    if (!ok) return;
+    _fastReadings = 0;
+    _idleSub = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.medium,
+        distanceFilter: 10,
+      ),
+    ).listen(_onIdlePosition, onError: (_) {});
+    if (mounted) setState(() => _status = 'Watching for motion…');
+  }
+
+  Future<void> _stopIdleWatcher() async {
+    await _idleSub?.cancel();
+    _idleSub = null;
+    _fastReadings = 0;
+  }
+
+  void _onIdlePosition(Position pos) {
+    final kmh = (pos.speed.isFinite && pos.speed > 0 ? pos.speed : 0.0) * 3.6;
+    if (kmh >= _wakeSpeedKmh) {
+      _fastReadings++;
+      if (_fastReadings >= _wakeReadingsNeeded) {
+        _autoStartFromMotion();
+      }
+    } else {
+      _fastReadings = 0;
+    }
+  }
+
+  Future<void> _autoStartFromMotion() async {
+    await _stopIdleWatcher();
+    await _start();
+    if (mounted && _tracking) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Auto-started — motion detected')),
+      );
+    }
+  }
+
+  Future<void> _setWakeOnDrive(bool on) async {
+    setState(() => _wakeOnDrive = on);
+    await _prefs?.setBool(_prefWakeOnDrive, on);
+    if (on && !_tracking) {
+      await _startIdleWatcher();
+    } else {
+      await _stopIdleWatcher();
+      if (!_tracking && mounted) {
+        setState(() => _status = 'Tap Start to begin');
+      }
+    }
   }
 
   Future<void> _toggleTracking() async {
@@ -151,6 +219,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _start() async {
     final ok = await _ensurePermission();
     if (!ok) return;
+    await _stopIdleWatcher();
     await WakelockPlus.enable();
     _posSub = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
@@ -176,23 +245,27 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _tracking = false;
       _currentSpeed = 0;
-      _status = 'Stopped';
+      _status = _wakeOnDrive ? 'Watching for motion…' : 'Stopped';
     });
+    if (_wakeOnDrive) {
+      _startIdleWatcher();
+    }
   }
 
-  Future<bool> _ensurePermission() async {
+  Future<bool> _ensurePermission({bool silent = false}) async {
     final enabled = await Geolocator.isLocationServiceEnabled();
     if (!enabled) {
-      setState(() => _status = 'Location services are disabled');
+      if (!silent) setState(() => _status = 'Location services are disabled');
       return false;
     }
     var perm = await Geolocator.checkPermission();
     if (perm == LocationPermission.denied) {
+      if (silent) return false;
       perm = await Geolocator.requestPermission();
     }
     if (perm == LocationPermission.denied ||
         perm == LocationPermission.deniedForever) {
-      setState(() => _status = 'Location permission denied');
+      if (!silent) setState(() => _status = 'Location permission denied');
       return false;
     }
     return true;
@@ -458,6 +531,19 @@ class _HomeScreenState extends State<HomeScreen> {
                         Switch(
                           value: _autoMode,
                           onChanged: _setAutoMode,
+                        ),
+                      ],
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Flexible(
+                          child: Text('Auto-start while driving',
+                              style: TextStyle(fontSize: 16)),
+                        ),
+                        Switch(
+                          value: _wakeOnDrive,
+                          onChanged: _setWakeOnDrive,
                         ),
                       ],
                     ),
