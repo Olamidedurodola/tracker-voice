@@ -1,20 +1,34 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter_activity_recognition/flutter_activity_recognition.dart'
+    as ar;
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'speed_limit_service.dart';
+
 // Shared-preference keys (kept in sync with main.dart)
 const _prefUnit = 'unit';
 const _prefLimitKmh = 'limit_kmh';
+const _prefAuto = 'auto_mode';
+const _prefBgMode = 'background_mode';
+const _prefDriveDetect = 'drive_detect';
 
 const _notifChannelId = 'tracker_voice_service';
 const _notifId = 4277;
 
 const _overspeedRepeat = Duration(seconds: 10);
+const _autoMinInterval = Duration(seconds: 10);
+const _autoMaxInterval = Duration(seconds: 60);
+const _autoMinMoveMeters = 30.0;
+
+// After we've been armed by IN_VEHICLE, stay armed for this long even if
+// activity updates stop or flicker (tunnels, lost satellites, etc.)
+const _disarmAfterIdle = Duration(minutes: 3);
 
 Future<void> initializeBackgroundService() async {
   final service = FlutterBackgroundService();
@@ -22,6 +36,7 @@ Future<void> initializeBackgroundService() async {
     androidConfiguration: AndroidConfiguration(
       onStart: onServiceStart,
       autoStart: false,
+      autoStartOnBoot: true,
       isForegroundMode: true,
       notificationChannelId: _notifChannelId,
       initialNotificationTitle: 'Tracker Voice',
@@ -45,13 +60,22 @@ void onServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
 
   final prefs = await SharedPreferences.getInstance();
+  // Guard: don't boot-start unless user had bg mode enabled.
+  if (prefs.getBool(_prefBgMode) != true) {
+    service.stopSelf();
+    return;
+  }
+
   final tts = FlutterTts();
+  final limitService = SpeedLimitService();
   await tts.setSpeechRate(0.5);
   await tts.setVolume(1.0);
 
-  // Unit is stored as SpeedUnit.values index in shared_preferences (0 = kmh, 1 = mph)
+  // ── Settings state ──────────────────────────────────────────────────────
   int unitIdx = prefs.getInt(_prefUnit) ?? 0;
   int? limitKmh = prefs.getInt(_prefLimitKmh);
+  bool autoMode = prefs.getBool(_prefAuto) ?? true;
+  bool driveDetect = prefs.getBool(_prefDriveDetect) ?? true;
 
   bool isKmh() => unitIdx == 0;
   double toDisplay(double mps) =>
@@ -65,12 +89,152 @@ void onServiceStart(ServiceInstance service) async {
       isKmh() ? 'kilometers per hour' : 'miles per hour';
   String unitShort() => isKmh() ? 'km/h' : 'mph';
 
+  // ── OSM auto-detect throttle ────────────────────────────────────────────
+  DateTime? lastAutoQueryAt;
+  double? lastAutoLat;
+  double? lastAutoLon;
+  bool autoInFlight = false;
+  String? autoRoadName;
+
+  // ── Tracking state ──────────────────────────────────────────────────────
   DateTime? lastOver;
   StreamSubscription<Position>? posSub;
+  StreamSubscription<ar.Activity>? activitySub;
+  bool armed = !driveDetect; // if drive detect off → armed from the start
+  DateTime? lastVehicleAt;
+
+  void setNotif(String title, String content) {
+    if (service is AndroidServiceInstance) {
+      service.setForegroundNotificationInfo(title: title, content: content);
+    }
+  }
+
+  bool shouldQueryAuto(Position pos) {
+    if (!autoMode) return false;
+    if (autoInFlight) return false;
+    final now = DateTime.now();
+    if (lastAutoQueryAt == null) return true;
+    final age = now.difference(lastAutoQueryAt!);
+    if (age < _autoMinInterval) return false;
+    if (age >= _autoMaxInterval) return true;
+    if (lastAutoLat != null && lastAutoLon != null) {
+      final dist = Geolocator.distanceBetween(
+          lastAutoLat!, lastAutoLon!, pos.latitude, pos.longitude);
+      if (dist >= _autoMinMoveMeters) return true;
+    }
+    return false;
+  }
+
+  Future<void> fetchAutoLimit(Position pos) async {
+    autoInFlight = true;
+    lastAutoQueryAt = DateTime.now();
+    lastAutoLat = pos.latitude;
+    lastAutoLon = pos.longitude;
+    try {
+      final result =
+          await limitService.fetchNearest(pos.latitude, pos.longitude);
+      if (result != null && result.hasLimit) {
+        limitKmh = result.limitKmh;
+        autoRoadName = result.roadName;
+        await prefs.setInt(_prefLimitKmh, result.limitKmh!);
+        service.invoke('autoLimit', {
+          'limitKmh': result.limitKmh,
+          'roadName': result.roadName,
+        });
+      }
+    } catch (_) {
+      // swallow
+    } finally {
+      autoInFlight = false;
+    }
+  }
+
+  void onGpsTick(Position pos) async {
+    final mps = pos.speed.isFinite && pos.speed > 0 ? pos.speed : 0.0;
+    final display = toDisplay(mps);
+    final rounded = display.round();
+
+    if (shouldQueryAuto(pos)) {
+      fetchAutoLimit(pos); // fire and forget
+    }
+
+    final limitDisp = limitInUserUnit();
+    final over = limitDisp != null && rounded > limitDisp;
+
+    final payload = {
+      'speed': rounded,
+      'unit': unitShort(),
+      'limit': limitDisp,
+      'over': over,
+      'road': ?autoRoadName,
+    };
+    service.invoke('tick', payload);
+    try {
+      await FlutterOverlayWindow.shareData(payload);
+    } catch (_) {}
+
+    if (over) {
+      final diff = rounded - limitDisp;
+      final now = DateTime.now();
+      final first = lastOver == null;
+      final canRepeat =
+          !first && now.difference(lastOver!) >= _overspeedRepeat;
+      if (first) {
+        await tts.speak(
+            'You are now above the speed limit. You are $diff ${unitSpoken()} above. Please reduce your speed.');
+        lastOver = now;
+      } else if (canRepeat) {
+        await tts.speak(
+            'You are $diff ${unitSpoken()} above the limit. Please reduce your speed.');
+        lastOver = now;
+      }
+      setNotif('Tracker Voice — OVER LIMIT',
+          'You are $diff ${unitShort()} above the limit');
+    } else {
+      if (lastOver != null) {
+        await tts.speak('Within the speed limit.');
+        lastOver = null;
+      }
+      setNotif(
+          'Tracker Voice',
+          limitDisp == null
+              ? 'Speed $rounded ${unitShort()} — no limit set'
+              : 'Speed $rounded / $limitDisp ${unitShort()}');
+    }
+  }
+
+  Future<void> armGps() async {
+    if (posSub != null) return;
+    posSub = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.best,
+        distanceFilter: 0,
+      ),
+    ).listen(onGpsTick, onError: (e) {
+      service.invoke('tick', {'error': e.toString()});
+    });
+    setNotif('Tracker Voice', 'Driving detected — tracking speed');
+  }
+
+  Future<void> disarmGps({String? reason}) async {
+    await posSub?.cancel();
+    posSub = null;
+    await tts.stop();
+    lastOver = null;
+    service.invoke('tick', {'speed': 0, 'unit': unitShort(), 'limit': limitInUserUnit(), 'over': false, 'paused': true});
+    try {
+      await FlutterOverlayWindow.shareData(
+          {'speed': 0, 'unit': unitShort(), 'limit': limitInUserUnit(), 'over': false, 'paused': true});
+    } catch (_) {}
+    setNotif('Tracker Voice',
+        reason ?? 'Waiting for drive detection (saving battery)');
+  }
 
   Future<void> stop() async {
     await posSub?.cancel();
     posSub = null;
+    await activitySub?.cancel();
+    activitySub = null;
     await tts.stop();
     try {
       await FlutterOverlayWindow.closeOverlay();
@@ -87,79 +251,77 @@ void onServiceStart(ServiceInstance service) async {
       final v = data['limitKmh'];
       limitKmh = v is int ? v : null;
     }
-  });
-
-  // Notify the service is up and running
-  if (service is AndroidServiceInstance) {
-    service.setAsForegroundService();
-    service.setForegroundNotificationInfo(
-      title: 'Tracker Voice',
-      content: 'Monitoring speed in the background',
-    );
-  }
-
-  // Start GPS
-  posSub = Geolocator.getPositionStream(
-    locationSettings: const LocationSettings(
-      accuracy: LocationAccuracy.best,
-      distanceFilter: 0,
-    ),
-  ).listen((pos) async {
-    final mps = pos.speed.isFinite && pos.speed > 0 ? pos.speed : 0.0;
-    final display = toDisplay(mps);
-    final rounded = display.round();
-    final limitDisp = limitInUserUnit();
-    final over = limitDisp != null && rounded > limitDisp;
-
-    // Push to UI + overlay
-    final payload = {
-      'speed': rounded,
-      'unit': unitShort(),
-      'limit': limitDisp,
-      'over': over,
-    };
-    service.invoke('tick', payload);
-    try {
-      await FlutterOverlayWindow.shareData(payload);
-    } catch (_) {}
-
-    // Voice cautions (same phrasing as foreground)
-    if (over) {
-      final diff = rounded - limitDisp;
-      final now = DateTime.now();
-      final first = lastOver == null;
-      final canRepeat = !first && now.difference(lastOver!) >= _overspeedRepeat;
-      if (first) {
-        await tts.speak(
-            'You are now above the speed limit. You are $diff ${unitSpoken()} above. Please reduce your speed.');
-        lastOver = now;
-      } else if (canRepeat) {
-        await tts.speak(
-            'You are $diff ${unitSpoken()} above the limit. Please reduce your speed.');
-        lastOver = now;
-      }
-      // Update notification content
-      if (service is AndroidServiceInstance) {
-        service.setForegroundNotificationInfo(
-          title: 'Tracker Voice — OVER LIMIT',
-          content: 'You are $diff ${unitShort()} above the limit',
-        );
-      }
-    } else {
-      if (lastOver != null) {
-        await tts.speak('Within the speed limit.');
-        lastOver = null;
-      }
-      if (service is AndroidServiceInstance) {
-        service.setForegroundNotificationInfo(
-          title: 'Tracker Voice',
-          content: limitDisp == null
-              ? 'Speed $rounded ${unitShort()} — no limit set'
-              : 'Speed $rounded / $limitDisp ${unitShort()}',
-        );
+    if (data['autoMode'] is bool) {
+      autoMode = data['autoMode'] as bool;
+      if (!autoMode) autoRoadName = null;
+    }
+    if (data['driveDetect'] is bool) {
+      final newVal = data['driveDetect'] as bool;
+      if (newVal != driveDetect) {
+        driveDetect = newVal;
+        // Flip arming based on new policy
+        if (!driveDetect) {
+          armed = true;
+          armGps();
+        } else {
+          // go back to waiting for activity
+          armed = false;
+          lastVehicleAt = null;
+          disarmGps();
+        }
       }
     }
-  }, onError: (e) {
-    service.invoke('tick', {'error': e.toString()});
   });
+
+  if (service is AndroidServiceInstance) {
+    service.setAsForegroundService();
+  }
+
+  // ── Kick off either full tracking or activity-gated tracking ──
+  if (armed) {
+    await armGps();
+  } else {
+    setNotif('Tracker Voice', 'Waiting for drive detection…');
+  }
+
+  // Subscribe to activity updates (always — cheap, it's OS-driven)
+  if (driveDetect) {
+    try {
+      activitySub = ar.FlutterActivityRecognition.instance.activityStream.listen(
+        (activity) async {
+          final isVehicle = activity.type == ar.ActivityType.IN_VEHICLE;
+          final isBikeOrVehicle = isVehicle ||
+              activity.type == ar.ActivityType.ON_BICYCLE;
+          final high = activity.confidence == ar.ActivityConfidence.HIGH ||
+              activity.confidence == ar.ActivityConfidence.MEDIUM;
+          if (isBikeOrVehicle && high) {
+            lastVehicleAt = DateTime.now();
+            if (!armed) {
+              armed = true;
+              await armGps();
+            }
+          } else if (armed) {
+            // Only disarm if we've been non-vehicle for a while
+            final since = lastVehicleAt;
+            if (since == null ||
+                DateTime.now().difference(since) > _disarmAfterIdle) {
+              armed = false;
+              await disarmGps();
+            }
+          }
+        },
+        onError: (_) {
+          // If activity stream fails, fall back to always-armed
+          if (!armed) {
+            armed = true;
+            armGps();
+          }
+        },
+      );
+    } catch (_) {
+      // Plugin failed (Play Services missing?) — fall back to always-armed
+      armed = true;
+      if (posSub == null) await armGps();
+    }
+  }
 }

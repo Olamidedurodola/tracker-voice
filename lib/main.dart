@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter_activity_recognition/flutter_activity_recognition.dart'
+    as ar;
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -75,6 +77,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefDisclaimer = 'disclaimer_accepted_v1';
   static const _prefWakeOnDrive = 'wake_on_drive';
   static const _prefBgMode = 'background_mode';
+  static const _prefDriveDetect = 'drive_detect';
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 10);
   static const _autoMaxInterval = Duration(seconds: 60);
@@ -94,6 +97,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _autoMode = true;
   bool _wakeOnDrive = false;
   bool _bgMode = false;
+  bool _driveDetect = true;
   StreamSubscription? _bgTickSub;
   int _fastReadings = 0;
   double _currentSpeed = 0;
@@ -121,6 +125,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final auto = _prefs!.getBool(_prefAuto) ?? true;
     final wake = _prefs!.getBool(_prefWakeOnDrive) ?? false;
     final bg = _prefs!.getBool(_prefBgMode) ?? false;
+    final drive = _prefs!.getBool(_prefDriveDetect) ?? true;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     // If the service is already running (app reopened while service alive),
@@ -137,6 +142,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _limitKmh = savedLimit;
       _autoMode = auto;
       _wakeOnDrive = wake;
+      _driveDetect = drive;
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
@@ -145,9 +151,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  StreamSubscription? _bgAutoLimitSub;
+
   void _subscribeBgTicks() {
     _bgTickSub?.cancel();
-    _bgTickSub = FlutterBackgroundService().on('tick').listen((data) {
+    _bgAutoLimitSub?.cancel();
+    final svc = FlutterBackgroundService();
+    _bgTickSub = svc.on('tick').listen((data) {
       if (!mounted || data == null) return;
       final s = data['speed'];
       if (s is int) {
@@ -158,6 +168,19 @@ class _HomeScreenState extends State<HomeScreen> {
         });
       }
     });
+    _bgAutoLimitSub = svc.on('autoLimit').listen((data) async {
+      if (!mounted || data == null) return;
+      final kmh = data['limitKmh'];
+      final road = data['roadName'];
+      if (kmh is int) {
+        setState(() {
+          _limitKmh = kmh;
+          _autoStatus = AutoStatus.found;
+          if (road is String) _autoRoadName = road;
+        });
+        await _prefs?.setInt(_prefLimitKmh, kmh);
+      }
+    });
   }
 
   Future<void> _pushSettingsToService() async {
@@ -165,7 +188,32 @@ class _HomeScreenState extends State<HomeScreen> {
     FlutterBackgroundService().invoke('updateSettings', {
       'unitIdx': _unit.index,
       'limitKmh': _limitKmh,
+      'autoMode': _autoMode,
+      'driveDetect': _driveDetect,
     });
+  }
+
+  Future<void> _setDriveDetect(bool on) async {
+    setState(() => _driveDetect = on);
+    await _prefs?.setBool(_prefDriveDetect, on);
+    await _pushSettingsToService();
+    if (on && _bgMode) {
+      // Make sure we have AR permission
+      await _ensureActivityRecognitionPermission(silent: false);
+    }
+  }
+
+  Future<bool> _ensureActivityRecognitionPermission({bool silent = true}) async {
+    if (!_canRunBackground) return false;
+    try {
+      final perm = await ar.FlutterActivityRecognition.instance.checkPermission();
+      if (perm == ar.ActivityPermission.GRANTED) return true;
+      if (silent) return false;
+      final req = await ar.FlutterActivityRecognition.instance.requestPermission();
+      return req == ar.ActivityPermission.GRANTED;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _setBgMode(bool on) async {
@@ -189,6 +237,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       // Android 13+ notification permission
       await Permission.notification.request();
+      // ActivityRecognition (optional — only matters if drive-detect is on)
+      if (_driveDetect) {
+        await _ensureActivityRecognitionPermission(silent: false);
+      }
       // Stop foreground tracking if active — service will take over
       if (_tracking) await _stop();
       await _stopIdleWatcher();
@@ -222,7 +274,9 @@ class _HomeScreenState extends State<HomeScreen> {
       } catch (_) {}
     } else {
       await _bgTickSub?.cancel();
+      await _bgAutoLimitSub?.cancel();
       _bgTickSub = null;
+      _bgAutoLimitSub = null;
       FlutterBackgroundService().invoke('stopService');
       try {
         await FlutterOverlayWindow.closeOverlay();
@@ -266,6 +320,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _posSub?.cancel();
     _idleSub?.cancel();
     _bgTickSub?.cancel();
+    _bgAutoLimitSub?.cancel();
     WakelockPlus.disable();
     super.dispose();
   }
@@ -682,6 +737,22 @@ class _HomeScreenState extends State<HomeScreen> {
                           Switch(
                             value: _bgMode,
                             onChanged: _setBgMode,
+                          ),
+                        ],
+                      ),
+                    if (_canRunBackground && _bgMode)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Flexible(
+                            child: Text(
+                              'Only track when driving (saves battery)',
+                              style: TextStyle(fontSize: 16),
+                            ),
+                          ),
+                          Switch(
+                            value: _driveDetect,
+                            onChanged: _setDriveDetect,
                           ),
                         ],
                       ),
