@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_activity_recognition/flutter_activity_recognition.dart'
     as ar;
@@ -19,6 +20,13 @@ import 'disclaimer_dialog.dart';
 import 'speed_limit_service.dart';
 
 bool get _canRunBackground => !kIsWeb && Platform.isAndroid;
+
+// True on iPhone/iPad — whether we're running as an iOS native build or as
+// a PWA / Safari page (Flutter sets defaultTargetPlatform from the UA on web).
+bool get _isIOS {
+  if (kIsWeb) return defaultTargetPlatform == TargetPlatform.iOS;
+  return Platform.isIOS;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -118,6 +126,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefOverlaySize = 'overlay_size'; // 0=small,1=medium,2=large
   static const _prefOverlayX = 'overlay_x';
   static const _prefOverlayY = 'overlay_y';
+  static const _prefIosNoticeDismissed = 'ios_notice_dismissed_v1';
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 10);
   static const _autoMaxInterval = Duration(seconds: 60);
@@ -138,6 +147,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _wakeOnDrive = false;
   bool _bgMode = false;
   bool _driveDetect = true;
+  bool _iosNoticeDismissed = false;
   OverlaySize _overlaySize = OverlaySize.medium;
   Timer? _overlayPositionTimer;
   StreamSubscription? _bgTickSub;
@@ -170,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final bg = _prefs!.getBool(_prefBgMode) ?? false;
     final drive = _prefs!.getBool(_prefDriveDetect) ?? true;
     final sizeIdx = _prefs!.getInt(_prefOverlaySize) ?? 1;
+    final iosDismissed = _prefs!.getBool(_prefIosNoticeDismissed) ?? false;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     // If the service is already running (app reopened while service alive),
@@ -188,6 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _wakeOnDrive = wake;
       _driveDetect = drive;
       _overlaySize = OverlaySize.values[sizeIdx.clamp(0, 2)];
+      _iosNoticeDismissed = iosDismissed;
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
@@ -372,6 +384,11 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       if (_wakeOnDrive) _startIdleWatcher();
     }
+  }
+
+  Future<void> _dismissIosNotice() async {
+    setState(() => _iosNoticeDismissed = true);
+    await _prefs?.setBool(_prefIosNoticeDismissed, true);
   }
 
   Future<void> _showDisclaimer() async {
@@ -765,6 +782,10 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (_isIOS && !_iosNoticeDismissed) ...[
+              const SizedBox(height: 8),
+              _IosNoticeCard(onDismiss: _dismissIosNotice),
+            ],
             const SizedBox(height: 20),
             Center(
               child: Column(
@@ -935,6 +956,66 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: const Text('Developed by Jakpar'),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _IosNoticeCard extends StatelessWidget {
+  final VoidCallback onDismiss;
+  const _IosNoticeCard({required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: const Color(0xFF263238),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.info_outline,
+                    size: 20, color: Colors.lightBlueAccent),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'iPhone / iPad',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: onDismiss,
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: 'Dismiss',
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Tracker Voice works on iPhone while this screen is open. '
+              'iOS pauses web apps when you switch to another app (Maps, '
+              'messages, etc.), so voice alerts stop until you come back.',
+              style: TextStyle(fontSize: 13, height: 1.35),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'The screen stays awake automatically while tracking. A native '
+              'iOS app with full background voice is coming — Android has it '
+              'today via the installable APK.',
+              style: TextStyle(
+                fontSize: 12,
+                color: Colors.white70,
+                height: 1.35,
+              ),
             ),
           ],
         ),

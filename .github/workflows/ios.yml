@@ -1,0 +1,56 @@
+name: Build iOS (unsigned)
+
+# Dormant iOS workflow — runs on manual dispatch only until you have an
+# Apple Developer account ($99/yr). It builds an UNSIGNED .app bundle to
+# prove the Flutter iOS compile still works. It does NOT produce an .ipa
+# that can be installed on a device, and does NOT upload to TestFlight.
+#
+# To activate full signing + TestFlight later:
+#   1. Enroll in Apple Developer Program.
+#   2. Create a Bundle ID (e.g. com.olamide.trackerVoice) in App Store Connect.
+#   3. Generate a Distribution certificate + provisioning profile.
+#   4. Add these GitHub secrets:
+#        - IOS_P12_BASE64       (base64 of the .p12 cert)
+#        - IOS_P12_PASSWORD
+#        - IOS_PROVISIONING_PROFILE_BASE64
+#        - APP_STORE_CONNECT_KEY_ID
+#        - APP_STORE_CONNECT_ISSUER_ID
+#        - APP_STORE_CONNECT_API_KEY_BASE64
+#   5. Swap the build step to `flutter build ipa --release --export-options-plist=...`
+#      and add a `xcrun altool --upload-app` step.
+#
+# Until then this workflow is useful as a compile-break canary.
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/ios.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Build iOS (no signing)
+        run: flutter build ios --release --no-codesign
+
+      - name: Report bundle size
+        run: |
+          du -sh build/ios/iphoneos/Runner.app || true
