@@ -4,10 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
-// Sign up at https://web3forms.com with ola@jakpar.com, copy the access key,
-// and paste it below. Until a real key is set, submissions will show an error.
-const _web3FormsAccessKey = 'YOUR_WEB3FORMS_KEY';
-const _seeOurWorkUrl = 'https://jakpar.com/jakpar-work';
+// Ported from src/components/JakparContactModal.tsx — same Web3Forms key
+// works across unlimited domains on the free plan. Submissions go to
+// ola@jakpar.com via https://api.web3forms.com/submit.
+const _web3FormsAccessKey = '6b408c0a-c86d-4ea9-bfab-52aca6d54205';
+const _recipientEmail = 'ola@jakpar.com';
+const _jakparWebsite = 'https://jakpar.com/jakpar-work';
+const _subjectLine = 'Website Enquiry via Tracker Voice';
+
+enum _Status { idle, sending, success, error }
 
 class ContactDialog extends StatefulWidget {
   const ContactDialog({super.key});
@@ -20,8 +25,8 @@ class _ContactDialogState extends State<ContactDialog> {
   final _nameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _msgCtrl = TextEditingController();
-  bool _sending = false;
-  String? _error;
+  _Status _status = _Status.idle;
+  String _errorMsg = '';
 
   @override
   void dispose() {
@@ -34,57 +39,97 @@ class _ContactDialogState extends State<ContactDialog> {
   Future<void> _send() async {
     final name = _nameCtrl.text.trim();
     final email = _emailCtrl.text.trim();
-    final msg = _msgCtrl.text.trim();
-    if (name.isEmpty || email.isEmpty || msg.isEmpty) {
-      setState(() => _error = 'Please fill all fields');
-      return;
-    }
-    if (_web3FormsAccessKey == 'YOUR_WEB3FORMS_KEY') {
-      setState(() => _error =
-          'Contact form not yet configured. Please email ola@jakpar.com directly.');
+    final message = _msgCtrl.text.trim();
+    if (name.isEmpty || email.isEmpty || message.isEmpty) {
+      setState(() {
+        _status = _Status.error;
+        _errorMsg = 'Please fill all fields.';
+      });
       return;
     }
     setState(() {
-      _sending = true;
-      _error = null;
+      _status = _Status.sending;
+      _errorMsg = '';
     });
     try {
       final resp = await http.post(
         Uri.parse('https://api.web3forms.com/submit'),
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
         body: jsonEncode({
           'access_key': _web3FormsAccessKey,
-          'subject': 'New Tracker Voice enquiry from $name',
+          'subject': _subjectLine,
           'from_name': name,
+          'email': _recipientEmail,
           'replyto': email,
-          'name': name,
-          'email': email,
-          'message': msg,
+          'message': 'Name: $name\nEmail: $email\n\n$message',
         }),
       );
+      final json = jsonDecode(resp.body) as Map<String, dynamic>;
       if (!mounted) return;
-      if (resp.statusCode == 200) {
-        Navigator.of(context).pop(true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Message sent. Ola will be in touch.')),
-        );
+      if (json['success'] == true) {
+        setState(() => _status = _Status.success);
       } else {
-        setState(() => _error = 'Failed to send. Try again later.');
+        setState(() {
+          _status = _Status.error;
+          _errorMsg = (json['message'] as String?) ?? 'Submission failed';
+        });
       }
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
-      setState(() => _error = 'Network error. Try again.');
-    } finally {
-      if (mounted) setState(() => _sending = false);
+      setState(() {
+        _status = _Status.error;
+        _errorMsg = 'Something went wrong. Please try again.';
+      });
     }
   }
 
-  Future<void> _openSeeOurWork() async {
-    await launchUrl(Uri.parse(_seeOurWorkUrl), mode: LaunchMode.externalApplication);
+  Future<void> _openWebsite() async {
+    await launchUrl(Uri.parse(_jakparWebsite),
+        mode: LaunchMode.externalApplication);
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_status == _Status.success) {
+      return AlertDialog(
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.check_circle, color: Colors.greenAccent, size: 56),
+            const SizedBox(height: 12),
+            const Text('Message sent!',
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            Text(
+              'Thanks! Ola will get back to you shortly at ${_emailCtrl.text.trim()}.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13, color: Colors.white70),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: const Text('Close'),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.icon(
+                  onPressed: _openWebsite,
+                  icon: const Icon(Icons.open_in_new, size: 14),
+                  label: const Text('Visit Jakpar'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    final sending = _status == _Status.sending;
     return AlertDialog(
       title: const Text('Work with Jakpar'),
       content: SingleChildScrollView(
@@ -97,55 +142,76 @@ class _ContactDialogState extends State<ContactDialog> {
               style: TextStyle(fontSize: 13, color: Colors.white70),
             ),
             const SizedBox(height: 16),
-            TextField(
-              controller: _nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Your name',
-                hintText: 'Jane Smith',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _emailCtrl,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(
-                labelText: 'Your email',
-                hintText: 'jane@company.com',
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _nameCtrl,
+                    enabled: !sending,
+                    decoration: const InputDecoration(
+                      labelText: 'Your name',
+                      hintText: 'Jane Smith',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _emailCtrl,
+                    enabled: !sending,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Your email',
+                      hintText: 'jane@company.com',
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _msgCtrl,
+              enabled: !sending,
               minLines: 3,
               maxLines: 6,
               decoration: const InputDecoration(
                 labelText: 'Tell us about your project',
-                hintText: 'I need a website for my nonprofit / startup / personal brand…',
+                hintText:
+                    'I need a website for my nonprofit / startup / personal brand…',
               ),
             ),
-            if (_error != null) ...[
+            if (_status == _Status.error && _errorMsg.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+              Text(_errorMsg,
+                  style: const TextStyle(
+                      color: Colors.redAccent, fontSize: 12)),
             ],
           ],
         ),
       ),
+      actionsAlignment: MainAxisAlignment.spaceBetween,
       actions: [
         TextButton.icon(
-          onPressed: _openSeeOurWork,
-          icon: const Icon(Icons.open_in_new, size: 16),
-          label: const Text('See our work'),
-        ),
-        TextButton(
-          onPressed: _sending ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
+          onPressed: _openWebsite,
+          icon: const Icon(Icons.open_in_new, size: 14),
+          label: const Text('See our work',
+              style: TextStyle(fontSize: 12)),
+          style: TextButton.styleFrom(foregroundColor: Colors.white60),
         ),
         FilledButton(
-          onPressed: _sending ? null : _send,
-          child: _sending
-              ? const SizedBox(
-                  width: 16, height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+          onPressed: sending ? null : _send,
+          child: sending
+              ? const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Text('Sending…'),
+                  ],
                 )
               : const Text('Send message'),
         ),
