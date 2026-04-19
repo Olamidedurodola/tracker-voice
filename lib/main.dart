@@ -3,8 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'contact_dialog.dart';
+import 'disclaimer_dialog.dart';
 import 'speed_limit_service.dart';
 
 void main() {
@@ -57,6 +60,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefUnit = 'unit';
   static const _prefLimitKmh = 'limit_kmh';
   static const _prefAuto = 'auto_mode';
+  static const _prefDisclaimer = 'disclaimer_accepted_v1';
   static const _announceDelta = 5;
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 30);
@@ -102,6 +106,31 @@ class _HomeScreenState extends State<HomeScreen> {
       _limitKmh = savedLimit;
       _autoMode = auto;
     });
+    if (_prefs!.getBool(_prefDisclaimer) != true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
+    }
+  }
+
+  Future<void> _showDisclaimer() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const DisclaimerDialog(),
+    );
+    if (accepted == true) {
+      await _prefs?.setBool(_prefDisclaimer, true);
+    }
+  }
+
+  Future<void> _openUrl(String url) async {
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _openContactDialog() async {
+    await showDialog(
+      context: context,
+      builder: (_) => const ContactDialog(),
+    );
   }
 
   @override
@@ -463,6 +492,23 @@ class _HomeScreenState extends State<HomeScreen> {
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 16),
               ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                TextButton.icon(
+                  onPressed: () => _openUrl('https://buymeacoffee.com/kidgrowth'),
+                  icon: const Text('☕', style: TextStyle(fontSize: 14)),
+                  label: const Text('Buy me a coffee'),
+                  style: TextButton.styleFrom(foregroundColor: Colors.white70),
+                ),
+                TextButton(
+                  onPressed: _openContactDialog,
+                  style: TextButton.styleFrom(foregroundColor: Colors.white70),
+                  child: const Text('Developed by Jakpar'),
+                ),
+              ],
             ),
           ],
         ),
