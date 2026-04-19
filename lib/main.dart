@@ -62,11 +62,10 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefAuto = 'auto_mode';
   static const _prefDisclaimer = 'disclaimer_accepted_v1';
   static const _prefWakeOnDrive = 'wake_on_drive';
-  static const _announceDelta = 5;
   static const _overspeedRepeat = Duration(seconds: 10);
-  static const _autoMinInterval = Duration(seconds: 30);
-  static const _autoMaxInterval = Duration(minutes: 2);
-  static const _autoMinMoveMeters = 50.0;
+  static const _autoMinInterval = Duration(seconds: 10);
+  static const _autoMaxInterval = Duration(seconds: 60);
+  static const _autoMinMoveMeters = 30.0;
   // Motion threshold: sustained speed > this km/h for N consecutive readings.
   static const _wakeSpeedKmh = 12.0;
   static const _wakeReadingsNeeded = 3;
@@ -83,7 +82,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _wakeOnDrive = false;
   int _fastReadings = 0;
   double _currentSpeed = 0;
-  double _lastAnnouncedSpeed = 0;
   DateTime? _lastOverspeedAnnouncement;
   bool _tracking = false;
   String _status = 'Tap Start to begin';
@@ -232,7 +230,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _tracking = true;
       _status = 'Tracking…';
-      _lastAnnouncedSpeed = 0;
       _lastOverspeedAnnouncement = null;
     });
   }
@@ -283,27 +280,30 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final rounded = displaySpeed.round();
-    final delta = (rounded - _lastAnnouncedSpeed.round()).abs();
-
     final limitInUserUnit = _limitKmh == null ? null : _unit.fromKmh(_limitKmh!);
     final overspeeding = limitInUserUnit != null && rounded > limitInUserUnit;
 
     if (overspeeding) {
+      final diff = rounded - limitInUserUnit;
       final now = DateTime.now();
-      if (_lastOverspeedAnnouncement == null ||
-          now.difference(_lastOverspeedAnnouncement!) >= _overspeedRepeat) {
-        _speak('Slow down. $rounded ${_unit.spoken}.');
+      final isFirst = _lastOverspeedAnnouncement == null;
+      final canRepeat = !isFirst &&
+          now.difference(_lastOverspeedAnnouncement!) >= _overspeedRepeat;
+      if (isFirst) {
+        _speak(
+            'You are now above the speed limit. You are $diff ${_unit.spoken} above. Please reduce your speed.');
         _lastOverspeedAnnouncement = now;
-        _lastAnnouncedSpeed = displaySpeed;
+      } else if (canRepeat) {
+        _speak(
+            'You are $diff ${_unit.spoken} above the limit. Please reduce your speed.');
+        _lastOverspeedAnnouncement = now;
       }
       return;
     }
 
-    _lastOverspeedAnnouncement = null;
-
-    if (delta >= _announceDelta) {
-      _speak('$rounded');
-      _lastAnnouncedSpeed = displaySpeed;
+    if (_lastOverspeedAnnouncement != null) {
+      _speak('Within the speed limit.');
+      _lastOverspeedAnnouncement = null;
     }
   }
 
