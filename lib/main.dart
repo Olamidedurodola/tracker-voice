@@ -5,6 +5,8 @@ import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'speed_limit_service.dart';
+
 void main() {
   runApp(const TrackerVoiceApp());
 }
@@ -30,12 +32,18 @@ class TrackerVoiceApp extends StatelessWidget {
 
 enum SpeedUnit { kmh, mph }
 
+enum AutoStatus { idle, searching, offline, noData, found }
+
 extension SpeedUnitX on SpeedUnit {
   String get label => this == SpeedUnit.kmh ? 'km/h' : 'mph';
   String get spoken =>
       this == SpeedUnit.kmh ? 'kilometers per hour' : 'miles per hour';
   double fromMps(double mps) =>
       this == SpeedUnit.kmh ? mps * 3.6 : mps * 2.2369362920544;
+  int fromKmh(int kmh) =>
+      this == SpeedUnit.kmh ? kmh : (kmh / 1.609344).round();
+  int toKmh(int value) =>
+      this == SpeedUnit.kmh ? value : (value * 1.609344).round();
 }
 
 class HomeScreen extends StatefulWidget {
@@ -47,21 +55,34 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _prefUnit = 'unit';
-  static const _prefLimit = 'limit';
+  static const _prefLimitKmh = 'limit_kmh';
+  static const _prefAuto = 'auto_mode';
   static const _announceDelta = 5;
   static const _overspeedRepeat = Duration(seconds: 10);
+  static const _autoMinInterval = Duration(seconds: 30);
+  static const _autoMaxInterval = Duration(minutes: 2);
+  static const _autoMinMoveMeters = 50.0;
 
   final FlutterTts _tts = FlutterTts();
+  final SpeedLimitService _limitService = SpeedLimitService();
   StreamSubscription<Position>? _posSub;
   SharedPreferences? _prefs;
 
   SpeedUnit _unit = SpeedUnit.kmh;
-  int? _limit;
+  int? _limitKmh;
+  bool _autoMode = true;
   double _currentSpeed = 0;
   double _lastAnnouncedSpeed = 0;
   DateTime? _lastOverspeedAnnouncement;
   bool _tracking = false;
   String _status = 'Tap Start to begin';
+  AutoStatus _autoStatus = AutoStatus.idle;
+  String? _autoRoadName;
+
+  DateTime? _lastAutoQueryAt;
+  double? _lastAutoLat;
+  double? _lastAutoLon;
+  bool _autoInFlight = false;
 
   @override
   void initState() {
@@ -72,12 +93,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _init() async {
     _prefs = await SharedPreferences.getInstance();
     final unitIdx = _prefs!.getInt(_prefUnit) ?? 0;
-    final savedLimit = _prefs!.getInt(_prefLimit);
+    final savedLimit = _prefs!.getInt(_prefLimitKmh);
+    final auto = _prefs!.getBool(_prefAuto) ?? true;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     setState(() {
       _unit = SpeedUnit.values[unitIdx];
-      _limit = savedLimit;
+      _limitKmh = savedLimit;
+      _autoMode = auto;
     });
   }
 
@@ -153,11 +176,15 @@ class _HomeScreenState extends State<HomeScreen> {
       _currentSpeed = displaySpeed;
     });
 
+    if (_autoMode && _shouldQueryAuto(pos)) {
+      _fetchAutoLimit(pos);
+    }
+
     final rounded = displaySpeed.round();
     final delta = (rounded - _lastAnnouncedSpeed.round()).abs();
 
-    final limit = _limit;
-    final overspeeding = limit != null && rounded > limit;
+    final limitInUserUnit = _limitKmh == null ? null : _unit.fromKmh(_limitKmh!);
+    final overspeeding = limitInUserUnit != null && rounded > limitInUserUnit;
 
     if (overspeeding) {
       final now = DateTime.now();
@@ -178,6 +205,48 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  bool _shouldQueryAuto(Position pos) {
+    if (_autoInFlight) return false;
+    final now = DateTime.now();
+    if (_lastAutoQueryAt == null) return true;
+    final age = now.difference(_lastAutoQueryAt!);
+    if (age < _autoMinInterval) return false;
+    if (age >= _autoMaxInterval) return true;
+    if (_lastAutoLat != null && _lastAutoLon != null) {
+      final dist = Geolocator.distanceBetween(
+          _lastAutoLat!, _lastAutoLon!, pos.latitude, pos.longitude);
+      if (dist >= _autoMinMoveMeters) return true;
+    }
+    return false;
+  }
+
+  Future<void> _fetchAutoLimit(Position pos) async {
+    _autoInFlight = true;
+    _lastAutoQueryAt = DateTime.now();
+    _lastAutoLat = pos.latitude;
+    _lastAutoLon = pos.longitude;
+    setState(() => _autoStatus = AutoStatus.searching);
+    try {
+      final result =
+          await _limitService.fetchNearest(pos.latitude, pos.longitude);
+      if (!mounted) return;
+      if (result == null) {
+        setState(() => _autoStatus = AutoStatus.offline);
+      } else if (!result.hasLimit) {
+        setState(() => _autoStatus = AutoStatus.noData);
+      } else {
+        setState(() {
+          _limitKmh = result.limitKmh;
+          _autoRoadName = result.roadName;
+          _autoStatus = AutoStatus.found;
+        });
+        await _prefs?.setInt(_prefLimitKmh, result.limitKmh!);
+      }
+    } finally {
+      _autoInFlight = false;
+    }
+  }
+
   Future<void> _speak(String text) async {
     await _tts.stop();
     await _tts.speak(text);
@@ -188,8 +257,18 @@ class _HomeScreenState extends State<HomeScreen> {
     await _prefs?.setInt(_prefUnit, u.index);
   }
 
+  Future<void> _setAutoMode(bool on) async {
+    setState(() {
+      _autoMode = on;
+      if (!on) _autoStatus = AutoStatus.idle;
+    });
+    await _prefs?.setBool(_prefAuto, on);
+  }
+
   Future<void> _editLimit() async {
-    final controller = TextEditingController(text: _limit?.toString() ?? '');
+    final currentInUnit =
+        _limitKmh == null ? '' : _unit.fromKmh(_limitKmh!).toString();
+    final controller = TextEditingController(text: currentInUnit);
     final result = await showDialog<int?>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -221,19 +300,60 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (result == null) return;
     if (result == -1) {
-      setState(() => _limit = null);
-      await _prefs?.remove(_prefLimit);
+      setState(() => _limitKmh = null);
+      await _prefs?.remove(_prefLimitKmh);
     } else if (result > 0) {
-      setState(() => _limit = result);
-      await _prefs?.setInt(_prefLimit, result);
+      final kmh = _unit.toKmh(result);
+      setState(() {
+        _limitKmh = kmh;
+        _autoMode = false;
+        _autoStatus = AutoStatus.idle;
+      });
+      await _prefs?.setInt(_prefLimitKmh, kmh);
+      await _prefs?.setBool(_prefAuto, false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final speedText = _currentSpeed.toStringAsFixed(0);
-    final limitText = _limit == null ? 'Not set' : '$_limit ${_unit.label}';
-    final overLimit = _limit != null && _currentSpeed.round() > _limit!;
+    final limitInUserUnit =
+        _limitKmh == null ? null : _unit.fromKmh(_limitKmh!);
+    final overLimit =
+        limitInUserUnit != null && _currentSpeed.round() > limitInUserUnit;
+
+    final String limitLabel;
+    if (_autoMode) {
+      switch (_autoStatus) {
+        case AutoStatus.searching:
+          limitLabel = 'Auto · searching…';
+          break;
+        case AutoStatus.offline:
+          limitLabel = limitInUserUnit == null
+              ? 'Auto · offline'
+              : 'Auto · offline · $limitInUserUnit ${_unit.label}';
+          break;
+        case AutoStatus.noData:
+          limitLabel = limitInUserUnit == null
+              ? 'Auto · no data here'
+              : 'Auto · no data · $limitInUserUnit ${_unit.label}';
+          break;
+        case AutoStatus.found:
+          final road = _autoRoadName == null ? '' : ' · $_autoRoadName';
+          limitLabel = 'Auto · $limitInUserUnit ${_unit.label}$road';
+          break;
+        case AutoStatus.idle:
+          limitLabel = limitInUserUnit == null
+              ? 'Auto · waiting for GPS'
+              : 'Auto · $limitInUserUnit ${_unit.label}';
+          break;
+      }
+    } else {
+      limitLabel = limitInUserUnit == null
+          ? 'Not set'
+          : '$limitInUserUnit ${_unit.label}';
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Row(
@@ -289,13 +409,30 @@ class _HomeScreenState extends State<HomeScreen> {
                       children: [
                         const Text('Speed limit',
                             style: TextStyle(fontSize: 16)),
-                        TextButton(
-                          onPressed: _editLimit,
-                          child: Text(limitText),
+                        Flexible(
+                          child: TextButton(
+                            onPressed: _editLimit,
+                            child: Text(
+                              limitLabel,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.right,
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text('Auto-detect from OSM',
+                            style: TextStyle(fontSize: 16)),
+                        Switch(
+                          value: _autoMode,
+                          onChanged: _setAutoMode,
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 24),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [

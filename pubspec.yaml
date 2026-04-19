@@ -38,6 +38,7 @@ dependencies:
   flutter_tts: ^4.2.5
   shared_preferences: ^2.5.5
   wakelock_plus: ^1.6.0
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:
