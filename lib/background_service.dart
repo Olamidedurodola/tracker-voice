@@ -24,7 +24,7 @@ const _notifId = 4277;
 const _overspeedRepeat = Duration(seconds: 10);
 const _autoMinInterval = Duration(seconds: 10);
 const _autoMaxInterval = Duration(seconds: 60);
-const _autoMinMoveMeters = 30.0;
+const _autoMinMoveMeters = 15.0;
 
 // After we've been armed by IN_VEHICLE, stay armed for this long even if
 // activity updates stop or flicker (tunnels, lost satellites, etc.)
@@ -98,6 +98,7 @@ void onServiceStart(ServiceInstance service) async {
 
   // ── Tracking state ──────────────────────────────────────────────────────
   DateTime? lastOver;
+  final List<double> speedWindow = [];
   StreamSubscription<Position>? posSub;
   StreamSubscription<ar.Activity>? activitySub;
   bool armed = !driveDetect; // if drive detect off → armed from the start
@@ -149,10 +150,35 @@ void onServiceStart(ServiceInstance service) async {
     }
   }
 
+  String firstOverspeedLine(int diff, int limit) {
+    final road = autoRoadName;
+    if (road != null && road.isNotEmpty) {
+      return 'On $road, the speed limit is $limit ${unitSpoken()}. '
+          'You are $diff above. Please reduce your speed.';
+    }
+    return 'You are now above the speed limit. '
+        'You are $diff ${unitSpoken()} above. Please reduce your speed.';
+  }
+
+  String repeatOverspeedLine(int diff) {
+    final road = autoRoadName;
+    if (road != null && road.isNotEmpty) {
+      return 'Still $diff ${unitSpoken()} above the limit on $road. '
+          'Please reduce your speed.';
+    }
+    return 'You are $diff ${unitSpoken()} above the limit. '
+        'Please reduce your speed.';
+  }
+
   void onGpsTick(Position pos) async {
     final mps = pos.speed.isFinite && pos.speed > 0 ? pos.speed : 0.0;
-    final display = toDisplay(mps);
-    final rounded = display.round();
+    final rawDisplay = toDisplay(mps);
+
+    // 3-reading rolling average — smooths GPS spikes
+    speedWindow.add(rawDisplay);
+    if (speedWindow.length > 3) speedWindow.removeAt(0);
+    final smoothed = speedWindow.reduce((a, b) => a + b) / speedWindow.length;
+    final rounded = smoothed.round();
 
     if (shouldQueryAuto(pos)) {
       fetchAutoLimit(pos); // fire and forget
@@ -180,12 +206,10 @@ void onServiceStart(ServiceInstance service) async {
       final canRepeat =
           !first && now.difference(lastOver!) >= _overspeedRepeat;
       if (first) {
-        await tts.speak(
-            'You are now above the speed limit. You are $diff ${unitSpoken()} above. Please reduce your speed.');
+        await tts.speak(firstOverspeedLine(diff, limitDisp));
         lastOver = now;
       } else if (canRepeat) {
-        await tts.speak(
-            'You are $diff ${unitSpoken()} above the limit. Please reduce your speed.');
+        await tts.speak(repeatOverspeedLine(diff));
         lastOver = now;
       }
       setNotif('Tracker Voice — OVER LIMIT',

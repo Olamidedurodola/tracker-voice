@@ -51,6 +51,43 @@ enum SpeedUnit { kmh, mph }
 
 enum AutoStatus { idle, searching, offline, noData, found }
 
+enum OverlaySize { small, medium, large }
+
+extension OverlaySizeX on OverlaySize {
+  int get width {
+    switch (this) {
+      case OverlaySize.small:
+        return 200;
+      case OverlaySize.medium:
+        return 260;
+      case OverlaySize.large:
+        return 320;
+    }
+  }
+
+  int get height {
+    switch (this) {
+      case OverlaySize.small:
+        return 70;
+      case OverlaySize.medium:
+        return 90;
+      case OverlaySize.large:
+        return 110;
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case OverlaySize.small:
+        return 'S';
+      case OverlaySize.medium:
+        return 'M';
+      case OverlaySize.large:
+        return 'L';
+    }
+  }
+}
+
 extension SpeedUnitX on SpeedUnit {
   String get label => this == SpeedUnit.kmh ? 'km/h' : 'mph';
   String get spoken =>
@@ -78,10 +115,13 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefWakeOnDrive = 'wake_on_drive';
   static const _prefBgMode = 'background_mode';
   static const _prefDriveDetect = 'drive_detect';
+  static const _prefOverlaySize = 'overlay_size'; // 0=small,1=medium,2=large
+  static const _prefOverlayX = 'overlay_x';
+  static const _prefOverlayY = 'overlay_y';
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 10);
   static const _autoMaxInterval = Duration(seconds: 60);
-  static const _autoMinMoveMeters = 30.0;
+  static const _autoMinMoveMeters = 15.0;
   // Motion threshold: sustained speed > this km/h for N consecutive readings.
   static const _wakeSpeedKmh = 12.0;
   static const _wakeReadingsNeeded = 3;
@@ -98,9 +138,12 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _wakeOnDrive = false;
   bool _bgMode = false;
   bool _driveDetect = true;
+  OverlaySize _overlaySize = OverlaySize.medium;
+  Timer? _overlayPositionTimer;
   StreamSubscription? _bgTickSub;
   int _fastReadings = 0;
   double _currentSpeed = 0;
+  final List<double> _speedWindow = [];
   DateTime? _lastOverspeedAnnouncement;
   bool _tracking = false;
   String _status = 'Tap Start to begin';
@@ -126,6 +169,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final wake = _prefs!.getBool(_prefWakeOnDrive) ?? false;
     final bg = _prefs!.getBool(_prefBgMode) ?? false;
     final drive = _prefs!.getBool(_prefDriveDetect) ?? true;
+    final sizeIdx = _prefs!.getInt(_prefOverlaySize) ?? 1;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     // If the service is already running (app reopened while service alive),
@@ -143,6 +187,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _autoMode = auto;
       _wakeOnDrive = wake;
       _driveDetect = drive;
+      _overlaySize = OverlaySize.values[sizeIdx.clamp(0, 2)];
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
@@ -203,6 +248,32 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _saveOverlayPosition() async {
+    try {
+      final pos = await FlutterOverlayWindow.getOverlayPosition();
+      await _prefs?.setDouble(_prefOverlayX, pos.x);
+      await _prefs?.setDouble(_prefOverlayY, pos.y);
+    } catch (_) {
+      // Overlay not active — nothing to save
+    }
+  }
+
+  void _startOverlayPositionPolling() {
+    _overlayPositionTimer?.cancel();
+    _overlayPositionTimer =
+        Timer.periodic(const Duration(seconds: 20), (_) => _saveOverlayPosition());
+  }
+
+  Future<void> _setOverlaySize(OverlaySize s) async {
+    setState(() => _overlaySize = s);
+    await _prefs?.setInt(_prefOverlaySize, s.index);
+    if (_bgMode) {
+      try {
+        await FlutterOverlayWindow.resizeOverlay(s.width, s.height, true);
+      } catch (_) {}
+    }
+  }
+
   Future<bool> _ensureActivityRecognitionPermission({bool silent = true}) async {
     if (!_canRunBackground) return false;
     try {
@@ -259,8 +330,10 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       _subscribeBgTicks();
       await _pushSettingsToService();
-      // Float the overlay pill
+      // Float the overlay pill at remembered size + position
       try {
+        final savedX = _prefs?.getDouble(_prefOverlayX);
+        final savedY = _prefs?.getDouble(_prefOverlayY);
         await FlutterOverlayWindow.showOverlay(
           enableDrag: true,
           overlayTitle: 'Tracker Voice',
@@ -268,15 +341,24 @@ class _HomeScreenState extends State<HomeScreen> {
           flag: OverlayFlag.defaultFlag,
           visibility: NotificationVisibility.visibilityPublic,
           positionGravity: PositionGravity.auto,
-          height: 90,
-          width: 260,
+          height: _overlaySize.height,
+          width: _overlaySize.width,
+          startPosition: (savedX != null && savedY != null)
+              ? OverlayPosition(savedX, savedY)
+              : null,
         );
       } catch (_) {}
+      // Start polling position so we can remember where the user dragged it
+      _startOverlayPositionPolling();
     } else {
       await _bgTickSub?.cancel();
       await _bgAutoLimitSub?.cancel();
       _bgTickSub = null;
       _bgAutoLimitSub = null;
+      // Capture where the user left the overlay, so next time it's remembered
+      await _saveOverlayPosition();
+      _overlayPositionTimer?.cancel();
+      _overlayPositionTimer = null;
       FlutterBackgroundService().invoke('stopService');
       try {
         await FlutterOverlayWindow.closeOverlay();
@@ -321,6 +403,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _idleSub?.cancel();
     _bgTickSub?.cancel();
     _bgAutoLimitSub?.cancel();
+    _overlayPositionTimer?.cancel();
     WakelockPlus.disable();
     super.dispose();
   }
@@ -401,6 +484,7 @@ class _HomeScreenState extends State<HomeScreen> {
     ).listen(_onPosition, onError: (e) {
       setState(() => _status = 'Location error: $e');
     });
+    _speedWindow.clear();
     setState(() {
       _tracking = true;
       _status = 'Tracking…';
@@ -444,16 +528,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _onPosition(Position pos) {
     final mps = pos.speed.isFinite && pos.speed > 0 ? pos.speed : 0.0;
-    final displaySpeed = _unit.fromMps(mps);
+    final rawDisplay = _unit.fromMps(mps);
+
+    // 3-reading rolling average to smooth GPS spikes
+    _speedWindow.add(rawDisplay);
+    if (_speedWindow.length > 3) _speedWindow.removeAt(0);
+    final smoothed =
+        _speedWindow.reduce((a, b) => a + b) / _speedWindow.length;
+
     setState(() {
-      _currentSpeed = displaySpeed;
+      _currentSpeed = smoothed;
     });
 
     if (_autoMode && _shouldQueryAuto(pos)) {
       _fetchAutoLimit(pos);
     }
 
-    final rounded = displaySpeed.round();
+    final rounded = smoothed.round();
     final limitInUserUnit = _limitKmh == null ? null : _unit.fromKmh(_limitKmh!);
     final overspeeding = limitInUserUnit != null && rounded > limitInUserUnit;
 
@@ -464,12 +555,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final canRepeat = !isFirst &&
           now.difference(_lastOverspeedAnnouncement!) >= _overspeedRepeat;
       if (isFirst) {
-        _speak(
-            'You are now above the speed limit. You are $diff ${_unit.spoken} above. Please reduce your speed.');
+        _speak(_firstOverspeedLine(diff, limitInUserUnit));
         _lastOverspeedAnnouncement = now;
       } else if (canRepeat) {
-        _speak(
-            'You are $diff ${_unit.spoken} above the limit. Please reduce your speed.');
+        _speak(_repeatOverspeedLine(diff));
         _lastOverspeedAnnouncement = now;
       }
       return;
@@ -479,6 +568,26 @@ class _HomeScreenState extends State<HomeScreen> {
       _speak('Within the speed limit.');
       _lastOverspeedAnnouncement = null;
     }
+  }
+
+  String _firstOverspeedLine(int diff, int limit) {
+    final road = _autoRoadName;
+    if (road != null && road.isNotEmpty) {
+      return 'On $road, the speed limit is $limit ${_unit.spoken}. '
+          'You are $diff above. Please reduce your speed.';
+    }
+    return 'You are now above the speed limit. '
+        'You are $diff ${_unit.spoken} above. Please reduce your speed.';
+  }
+
+  String _repeatOverspeedLine(int diff) {
+    final road = _autoRoadName;
+    if (road != null && road.isNotEmpty) {
+      return 'Still $diff ${_unit.spoken} above the limit on $road. '
+          'Please reduce your speed.';
+    }
+    return 'You are $diff ${_unit.spoken} above the limit. '
+        'Please reduce your speed.';
   }
 
   bool _shouldQueryAuto(Position pos) {
@@ -753,6 +862,26 @@ class _HomeScreenState extends State<HomeScreen> {
                           Switch(
                             value: _driveDetect,
                             onChanged: _setDriveDetect,
+                          ),
+                        ],
+                      ),
+                    if (_canRunBackground && _bgMode)
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Overlay size',
+                              style: TextStyle(fontSize: 16)),
+                          SegmentedButton<OverlaySize>(
+                            segments: const [
+                              ButtonSegment(
+                                  value: OverlaySize.small, label: Text('S')),
+                              ButtonSegment(
+                                  value: OverlaySize.medium, label: Text('M')),
+                              ButtonSegment(
+                                  value: OverlaySize.large, label: Text('L')),
+                            ],
+                            selected: {_overlaySize},
+                            onSelectionChanged: (s) => _setOverlaySize(s.first),
                           ),
                         ],
                       ),
