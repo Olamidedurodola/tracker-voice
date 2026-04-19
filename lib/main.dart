@@ -236,7 +236,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final overLimit = _limit != null && _currentSpeed.round() > _limit!;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Tracker Voice'),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Image.asset('assets/logo.png', width: 32, height: 32),
+            const SizedBox(width: 10),
+            const Text('Tracker Voice'),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Set speed limit',
