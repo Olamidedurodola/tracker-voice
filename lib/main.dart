@@ -28,6 +28,13 @@ bool get _isIOS {
   return Platform.isIOS;
 }
 
+// True when visiting the PWA from an Android browser (not the installed APK).
+bool get _isAndroidWeb =>
+    kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+const _apkDownloadUrl =
+    'https://github.com/Olamidedurodola/tracker-voice/releases/download/latest/app-release.apk';
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (_canRunBackground) {
@@ -127,6 +134,7 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _prefOverlayX = 'overlay_x';
   static const _prefOverlayY = 'overlay_y';
   static const _prefIosNoticeDismissed = 'ios_notice_dismissed_v1';
+  static const _prefApkBannerDismissed = 'apk_banner_dismissed_v1';
   static const _overspeedRepeat = Duration(seconds: 10);
   static const _autoMinInterval = Duration(seconds: 10);
   static const _autoMaxInterval = Duration(seconds: 60);
@@ -148,6 +156,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _bgMode = false;
   bool _driveDetect = true;
   bool _iosNoticeDismissed = false;
+  bool _apkBannerDismissed = false;
   OverlaySize _overlaySize = OverlaySize.medium;
   Timer? _overlayPositionTimer;
   StreamSubscription? _bgTickSub;
@@ -181,6 +190,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final drive = _prefs!.getBool(_prefDriveDetect) ?? true;
     final sizeIdx = _prefs!.getInt(_prefOverlaySize) ?? 1;
     final iosDismissed = _prefs!.getBool(_prefIosNoticeDismissed) ?? false;
+    final apkDismissed = _prefs!.getBool(_prefApkBannerDismissed) ?? false;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
     await _tts.setLanguage('en-US');
@@ -201,6 +211,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _driveDetect = drive;
       _overlaySize = OverlaySize.values[sizeIdx.clamp(0, 2)];
       _iosNoticeDismissed = iosDismissed;
+      _apkBannerDismissed = apkDismissed;
     });
     if (_prefs!.getBool(_prefDisclaimer) != true) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _showDisclaimer());
@@ -390,6 +401,11 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _dismissIosNotice() async {
     setState(() => _iosNoticeDismissed = true);
     await _prefs?.setBool(_prefIosNoticeDismissed, true);
+  }
+
+  Future<void> _dismissApkBanner() async {
+    setState(() => _apkBannerDismissed = true);
+    await _prefs?.setBool(_prefApkBannerDismissed, true);
   }
 
   Future<void> _showDisclaimer() async {
@@ -801,6 +817,13 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 8),
               _IosNoticeCard(onDismiss: _dismissIosNotice),
             ],
+            if (_isAndroidWeb && !_apkBannerDismissed) ...[
+              const SizedBox(height: 8),
+              _ApkDownloadBanner(
+                onDownload: () => _openUrl(_apkDownloadUrl),
+                onDismiss: _dismissApkBanner,
+              ),
+            ],
             const SizedBox(height: 20),
             Center(
               child: Column(
@@ -971,6 +994,75 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: const Text('Developed by Jakpar'),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ApkDownloadBanner extends StatelessWidget {
+  final VoidCallback onDownload;
+  final VoidCallback onDismiss;
+  const _ApkDownloadBanner(
+      {required this.onDownload, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      color: const Color(0xFF1B2A1B),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.android,
+                    size: 20, color: Color(0xFF76FF03)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Get the Android app',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: onDismiss,
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: 'Dismiss',
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'The Android app runs in the background while you use Google '
+              'Maps — voice alerts keep working even when this screen is '
+              'closed. It also shows a speed overlay on top of Maps.',
+              style: TextStyle(fontSize: 13, height: 1.35),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: onDownload,
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: const Text('Download APK'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF2E7D32),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Tap Download → open the file → allow "Install unknown apps" '
+              'when prompted.',
+              style: TextStyle(fontSize: 11, color: Colors.white54),
             ),
           ],
         ),
