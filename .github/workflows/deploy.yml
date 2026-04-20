@@ -34,6 +34,10 @@ jobs:
         run: flutter build web --release --base-href "/tracker-voice/"
 
       - uses: actions/configure-pages@v5
+        with:
+          # Auto-turn-on Pages for the repo on first run so we don't need to
+          # click through Settings → Pages manually.
+          enablement: true
 
       - uses: actions/upload-pages-artifact@v3
         with:
