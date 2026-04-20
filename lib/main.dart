@@ -1186,7 +1186,7 @@ class _IosNoticeCard extends StatelessWidget {
               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
             ),
             const SizedBox(height: 8),
-            const _Step(1, 'Open this page in Safari (must be Safari, not Chrome).'),
+            const _Step(1, 'Open this page in your browser.'),
             const _Step(2, 'Tap the Share button  at the bottom of the screen.'),
             const _Step(3, 'Scroll down and tap "Add to Home Screen".'),
             const _Step(4, 'Tap Add — the Tracker Voice icon appears on your home screen.'),
