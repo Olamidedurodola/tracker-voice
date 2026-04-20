@@ -1002,6 +1002,42 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+// Shared numbered-step row used by both install cards.
+class _Step extends StatelessWidget {
+  final int number;
+  final String text;
+  const _Step(this.number, this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 20,
+            height: 20,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Colors.white12,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              '$number',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text, style: const TextStyle(fontSize: 12, height: 1.35)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ApkDownloadBanner extends StatelessWidget {
   final VoidCallback onDownload;
   final VoidCallback onDismiss;
@@ -1013,22 +1049,19 @@ class _ApkDownloadBanner extends StatelessWidget {
     return Card(
       color: const Color(0xFF1B2A1B),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // ── Header ──────────────────────────────────────────────────────
             Row(
               children: [
-                const Icon(Icons.android,
-                    size: 20, color: Color(0xFF76FF03)),
+                const Icon(Icons.android, size: 20, color: Color(0xFF76FF03)),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
-                    'Get the Android app',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    'Android — get the full experience',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                 ),
                 IconButton(
@@ -1041,28 +1074,70 @@ class _ApkDownloadBanner extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             const Text(
-              'The Android app runs in the background while you use Google '
-              'Maps — voice alerts keep working even when this screen is '
-              'closed. It also shows a speed overlay on top of Maps.',
+              'The Android app runs in the background while Google Maps is '
+              'open — voice alerts and the speed overlay work even when this '
+              'screen is closed.',
               style: TextStyle(fontSize: 13, height: 1.35),
             ),
             const SizedBox(height: 10),
+
+            // ── Option A: APK ────────────────────────────────────────────────
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
                 onPressed: onDownload,
                 icon: const Icon(Icons.download_rounded, size: 18),
-                label: const Text('Download APK'),
+                label: const Text('Download Android App (APK)'),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF2E7D32),
                 ),
               ),
             ),
+            const SizedBox(height: 5),
+            const _Step(1, 'Tap Download above.'),
+            const _Step(2, 'Open the downloaded file from your notifications or Downloads folder.'),
+            const _Step(3, 'Tap Install — if prompted, allow "Install unknown apps" for your browser.'),
+
+            // ── Divider ──────────────────────────────────────────────────────
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  Expanded(child: Divider(color: Colors.white24)),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10),
+                    child: Text('or use the web app',
+                        style: TextStyle(fontSize: 11, color: Colors.white38)),
+                  ),
+                  Expanded(child: Divider(color: Colors.white24)),
+                ],
+              ),
+            ),
+
+            // ── Option B: PWA ────────────────────────────────────────────────
+            Row(
+              children: [
+                const Icon(Icons.add_to_home_screen,
+                    size: 16, color: Colors.white54),
+                const SizedBox(width: 6),
+                const Text(
+                  'Add to Home Screen',
+                  style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white70),
+                ),
+              ],
+            ),
             const SizedBox(height: 6),
+            const _Step(1, 'Tap the ⋮ menu (three dots) at the top-right of Chrome.'),
+            const _Step(2, 'Tap "Add to Home screen" or "Install app".'),
+            const _Step(3, 'Tap Add / Install — the app icon appears on your home screen.'),
+            const SizedBox(height: 2),
             const Text(
-              'Tap Download → open the file → allow "Install unknown apps" '
-              'when prompted.',
-              style: TextStyle(fontSize: 11, color: Colors.white54),
+              'Note: the web app works while it is open on screen. For '
+              'background tracking, the Android app above is recommended.',
+              style: TextStyle(fontSize: 11, color: Colors.white38, height: 1.3),
             ),
           ],
         ),
@@ -1080,22 +1155,20 @@ class _IosNoticeCard extends StatelessWidget {
     return Card(
       color: const Color(0xFF263238),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // ── Header ──────────────────────────────────────────────────────
             Row(
               children: [
-                const Icon(Icons.info_outline,
+                const Icon(Icons.phone_iphone,
                     size: 20, color: Colors.lightBlueAccent),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
                     'iPhone / iPad',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
                 ),
                 IconButton(
@@ -1106,23 +1179,39 @@ class _IosNoticeCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 4),
+
+            // ── Add to Home Screen steps ─────────────────────────────────────
             const Text(
-              'Tracker Voice works on iPhone while this screen is open. '
-              'iOS pauses web apps when you switch to another app (Maps, '
-              'messages, etc.), so voice alerts stop until you come back.',
-              style: TextStyle(fontSize: 13, height: 1.35),
+              'Add to Home Screen for the best experience:',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
             ),
             const SizedBox(height: 8),
+            const _Step(1, 'Open this page in Safari (must be Safari, not Chrome).'),
+            const _Step(2, 'Tap the Share button  at the bottom of the screen.'),
+            const _Step(3, 'Scroll down and tap "Add to Home Screen".'),
+            const _Step(4, 'Tap Add — the Tracker Voice icon appears on your home screen.'),
+
+            // ── Limitation notice ────────────────────────────────────────────
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Divider(color: Colors.white24),
+            ),
             const Text(
-              'The screen stays awake automatically while tracking. A native '
-              'iOS app with full background voice is coming — Android has it '
-              'today via the installable APK.',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.white70,
-                height: 1.35,
-              ),
+              '⚠️  Keep this in mind',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'iOS pauses web apps the moment you switch to another app '
+              '(Maps, messages, etc.), so voice alerts will stop until you '
+              'return to Tracker Voice. Keep it in the foreground while '
+              'driving for alerts to work.',
+              style: TextStyle(fontSize: 12, color: Colors.white70, height: 1.35),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'A native iOS app with full background voice alerts is coming soon.',
+              style: TextStyle(fontSize: 11, color: Colors.white38, height: 1.3),
             ),
           ],
         ),
