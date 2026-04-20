@@ -183,6 +183,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final iosDismissed = _prefs!.getBool(_prefIosNoticeDismissed) ?? false;
     await _tts.setSpeechRate(0.5);
     await _tts.setVolume(1.0);
+    await _tts.setLanguage('en-US');
     // If the service is already running (app reopened while service alive),
     // reflect that and re-subscribe to its ticks.
     if (_canRunBackground && bg) {
@@ -493,6 +494,18 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!ok) return;
     await _stopIdleWatcher();
     await WakelockPlus.enable();
+
+    // ── Web audio unlock ────────────────────────────────────────────────────
+    // Browsers enforce an autoplay policy: audio started outside a user gesture
+    // (e.g. from a GPS stream callback) is silently blocked. Calling speak()
+    // here — inside the Start button tap, which IS a user gesture — unlocks the
+    // audio context so all subsequent TTS calls from _onPosition work.
+    if (kIsWeb) {
+      await _tts.speak(' ');
+      await Future.delayed(const Duration(milliseconds: 300));
+      await _tts.stop();
+    }
+
     _posSub = Geolocator.getPositionStream(
       locationSettings: const LocationSettings(
         accuracy: LocationAccuracy.bestForNavigation,
@@ -651,7 +664,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _speak(String text) async {
-    await _tts.stop();
+    // On web, calling stop() when nothing is playing can interfere with the
+    // unlocked audio context. Only interrupt if already mid-speech.
+    if (!kIsWeb) await _tts.stop();
     await _tts.speak(text);
   }
 
