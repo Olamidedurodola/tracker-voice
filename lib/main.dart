@@ -167,6 +167,15 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _tracking = false;
   String _status = 'Tap Start to begin';
   AutoStatus _autoStatus = AutoStatus.idle;
+
+  // ── Session summary tracking ─────────────────────────────────────────────
+  DateTime? _sessionStart;
+  int _overspeedEventCount = 0;   // distinct times we crossed into over-limit
+  double _maxSpeedSession = 0;    // peak speed (user unit) this session
+  double _maxOverspeedAmount = 0; // peak amount above limit (user unit)
+  Duration _totalOverLimitTime = Duration.zero;
+  DateTime? _overLimitSince;      // when the current over-limit streak started
+  final Set<String> _overspeedRoads = {}; // road names where we were over
   String? _autoRoadName;
 
   DateTime? _lastAutoQueryAt;
@@ -531,6 +540,14 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() => _status = 'Location error: $e');
     });
     _speedWindow.clear();
+    // Reset session summary counters
+    _sessionStart = DateTime.now();
+    _overspeedEventCount = 0;
+    _maxSpeedSession = 0;
+    _maxOverspeedAmount = 0;
+    _totalOverLimitTime = Duration.zero;
+    _overLimitSince = null;
+    _overspeedRoads.clear();
     setState(() {
       _tracking = true;
       _status = 'Tracking…';
@@ -543,11 +560,39 @@ class _HomeScreenState extends State<HomeScreen> {
     _posSub = null;
     await _tts.stop();
     await WakelockPlus.disable();
+
+    // Close any open over-limit streak before showing the summary
+    if (_overLimitSince != null) {
+      _totalOverLimitTime += DateTime.now().difference(_overLimitSince!);
+      _overLimitSince = null;
+    }
+
+    final sessionDuration = _sessionStart != null
+        ? DateTime.now().difference(_sessionStart!)
+        : Duration.zero;
+
     setState(() {
       _tracking = false;
       _currentSpeed = 0;
       _status = _wakeOnDrive ? 'Watching for motion…' : 'Stopped';
     });
+
+    // Show summary if the session was at least 10 seconds long
+    if (mounted && sessionDuration.inSeconds >= 10) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _SessionSummaryDialog(
+          duration: sessionDuration,
+          overspeedCount: _overspeedEventCount,
+          maxSpeed: _maxSpeedSession,
+          maxOverspeed: _maxOverspeedAmount,
+          totalOverLimitTime: _totalOverLimitTime,
+          overspeedRoads: List<String>.from(_overspeedRoads),
+          unit: _unit,
+        ),
+      );
+    }
+
     if (_wakeOnDrive) {
       _startIdleWatcher();
     }
@@ -594,6 +639,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final limitInUserUnit = _limitKmh == null ? null : _unit.fromKmh(_limitKmh!);
     final overspeeding = limitInUserUnit != null && rounded > limitInUserUnit;
 
+    // ── Session summary: track peak speed every tick ────────────────────────
+    if (smoothed > _maxSpeedSession) _maxSpeedSession = smoothed;
+
     if (overspeeding) {
       final diff = rounded - limitInUserUnit;
       final now = DateTime.now();
@@ -603,11 +651,27 @@ class _HomeScreenState extends State<HomeScreen> {
       if (isFirst) {
         _speak(_firstOverspeedLine(diff, limitInUserUnit));
         _lastOverspeedAnnouncement = now;
+        // ── Summary: new overspeed event ──────────────────────────────────
+        _overspeedEventCount++;
+        _overLimitSince ??= now;
+        if (diff > _maxOverspeedAmount) _maxOverspeedAmount = diff.toDouble();
+        if (_autoRoadName != null && _autoRoadName!.isNotEmpty) {
+          _overspeedRoads.add(_autoRoadName!);
+        }
       } else if (canRepeat) {
         _speak(_repeatOverspeedLine(diff));
         _lastOverspeedAnnouncement = now;
+        // ── Summary: update peak overspeed while still over ───────────────
+        if (diff > _maxOverspeedAmount) _maxOverspeedAmount = diff.toDouble();
       }
       return;
+    }
+
+    // ── Summary: just dropped back under the limit ──────────────────────────
+    if (_overLimitSince != null) {
+      _totalOverLimitTime +=
+          DateTime.now().difference(_overLimitSince!);
+      _overLimitSince = null;
     }
 
     if (_lastOverspeedAnnouncement != null) {
@@ -1215,6 +1279,170 @@ class _IosNoticeCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+// ── Session Summary Dialog ────────────────────────────────────────────────────
+
+class _SessionSummaryDialog extends StatelessWidget {
+  final Duration duration;
+  final int overspeedCount;
+  final double maxSpeed;
+  final double maxOverspeed;
+  final Duration totalOverLimitTime;
+  final List<String> overspeedRoads;
+  final SpeedUnit unit;
+
+  const _SessionSummaryDialog({
+    required this.duration,
+    required this.overspeedCount,
+    required this.maxSpeed,
+    required this.maxOverspeed,
+    required this.totalOverLimitTime,
+    required this.overspeedRoads,
+    required this.unit,
+  });
+
+  String _formatDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60);
+    final s = d.inSeconds.remainder(60);
+    if (h > 0) return '${h}h ${m}m ${s}s';
+    if (m > 0) return '${m}m ${s}s';
+    return '${s}s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final clean = overspeedCount == 0;
+    return AlertDialog(
+      title: Row(
+        children: [
+          Icon(
+            clean ? Icons.check_circle_rounded : Icons.bar_chart_rounded,
+            color: clean ? Colors.greenAccent : Colors.orangeAccent,
+            size: 26,
+          ),
+          const SizedBox(width: 10),
+          const Text('Session Summary'),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _SummaryRow(
+              icon: Icons.timer_outlined,
+              label: 'Duration',
+              value: _formatDuration(duration),
+            ),
+            _SummaryRow(
+              icon: Icons.speed_rounded,
+              label: 'Top speed',
+              value: '${maxSpeed.round()} ${unit.label}',
+            ),
+            const Divider(height: 20),
+            if (clean) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: const [
+                  Icon(Icons.verified_rounded, color: Colors.greenAccent, size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Great drive! No speed limit violations detected.',
+                      style: TextStyle(fontSize: 14, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              _SummaryRow(
+                icon: Icons.warning_amber_rounded,
+                iconColor: Colors.orangeAccent,
+                label: 'Overspeed events',
+                value: '$overspeedCount',
+              ),
+              _SummaryRow(
+                icon: Icons.arrow_upward_rounded,
+                iconColor: Colors.redAccent,
+                label: 'Most over limit',
+                value: '+${maxOverspeed.round()} ${unit.label}',
+              ),
+              _SummaryRow(
+                icon: Icons.hourglass_bottom_rounded,
+                iconColor: Colors.orangeAccent,
+                label: 'Time over limit',
+                value: _formatDuration(totalOverLimitTime),
+              ),
+              if (overspeedRoads.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Roads with violations:',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                const SizedBox(height: 4),
+                ...overspeedRoads.map(
+                  (r) => Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.place_outlined, size: 14, color: Colors.white38),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(r,
+                              style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Done'),
+        ),
+      ],
+    );
+  }
+}
+
+class _SummaryRow extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String label;
+  final String value;
+
+  const _SummaryRow({
+    required this.icon,
+    this.iconColor,
+    required this.label,
+    required this.value,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: iconColor ?? Colors.white54),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(label,
+                style: const TextStyle(fontSize: 13, color: Colors.white70)),
+          ),
+          Text(value,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        ],
       ),
     );
   }
