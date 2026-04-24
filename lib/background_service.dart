@@ -104,9 +104,42 @@ void onServiceStart(ServiceInstance service) async {
   bool armed = !driveDetect; // if drive detect off → armed from the start
   DateTime? lastVehicleAt;
 
+  // ── Real-time limit change tracking (background) ──────────────────────────
+  int? lastKnownLimitKmh;
+  String? lastKnownRoadName;
+
   void setNotif(String title, String content) {
     if (service is AndroidServiceInstance) {
       service.setForegroundNotificationInfo(title: title, content: content);
+    }
+  }
+
+  void checkAndAnnounceLimitChange(
+      int? newLimitKmh, String? newRoadName, bool isDefault) {
+    // Announce when the limit changes (entering a new road)
+    if (newLimitKmh == null) return;
+
+    final changed = newLimitKmh != lastKnownLimitKmh ||
+        newRoadName != lastKnownRoadName;
+
+    if (changed) {
+      lastKnownLimitKmh = newLimitKmh;
+      lastKnownRoadName = newRoadName;
+
+      String announcement;
+      if (newRoadName != null && newRoadName.isNotEmpty) {
+        announcement =
+            'Speed limit on $newRoadName is $newLimitKmh ${unitSpoken()}.';
+      } else {
+        announcement = 'Speed limit is $newLimitKmh ${unitSpoken()}.';
+      }
+
+      if (isDefault) {
+        announcement += ' Based on road type.';
+      }
+
+      // Fire-and-forget
+      tts.speak(announcement);
     }
   }
 
@@ -182,6 +215,11 @@ void onServiceStart(ServiceInstance service) async {
 
     if (shouldQueryAuto(pos)) {
       fetchAutoLimit(pos); // fire and forget
+    }
+
+    // ── Announce real-time limit changes ────────────────────────────────────
+    if (autoMode && limitKmh != null) {
+      checkAndAnnounceLimitChange(limitKmh, autoRoadName, false);
     }
 
     final limitDisp = limitInUserUnit();
@@ -303,6 +341,10 @@ void onServiceStart(ServiceInstance service) async {
   if (service is AndroidServiceInstance) {
     service.setAsForegroundService();
   }
+
+  // Reset limit change tracking on service startup
+  lastKnownLimitKmh = null;
+  lastKnownRoadName = null;
 
   // ── Kick off either full tracking or activity-gated tracking ──
   if (armed) {

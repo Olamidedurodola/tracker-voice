@@ -178,6 +178,10 @@ class _HomeScreenState extends State<HomeScreen> {
   final Set<String> _overspeedRoads = {}; // road names where we were over
   String? _autoRoadName;
 
+  // ── Real-time limit change tracking ──────────────────────────────────────
+  int? _lastKnownLimitKmh;      // last announced/tracked limit (to detect changes)
+  String? _lastKnownRoadName;   // last announced road name
+
   DateTime? _lastAutoQueryAt;
   double? _lastAutoLat;
   double? _lastAutoLon;
@@ -548,6 +552,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _totalOverLimitTime = Duration.zero;
     _overLimitSince = null;
     _overspeedRoads.clear();
+    // Reset limit change tracking
+    _lastKnownLimitKmh = null;
+    _lastKnownRoadName = null;
     setState(() {
       _tracking = true;
       _status = 'Tracking…';
@@ -598,6 +605,40 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _checkAndAnnounceSpeedLimitChange(
+      int? newLimitKmh, String? newRoadName, bool isDefault) {
+    // Only announce if:
+    // 1. We have a new limit (not null)
+    // 2. It's different from the last known limit OR the road name changed
+    // 3. We're actually tracking
+    if (!_tracking || newLimitKmh == null) return;
+
+    final limitInUserUnit = _unit.fromKmh(newLimitKmh);
+    final changed = newLimitKmh != _lastKnownLimitKmh ||
+        newRoadName != _lastKnownRoadName;
+
+    if (changed) {
+      _lastKnownLimitKmh = newLimitKmh;
+      _lastKnownRoadName = newRoadName;
+
+      // Build announcement
+      String announcement;
+      if (newRoadName != null && newRoadName.isNotEmpty) {
+        announcement =
+            'Speed limit on $newRoadName is $limitInUserUnit ${_unit.spoken}.';
+      } else {
+        announcement = 'Speed limit is $limitInUserUnit ${_unit.spoken}.';
+      }
+
+      // Add note if this is a fallback (estimated) limit
+      if (isDefault) {
+        announcement += ' Based on road type.';
+      }
+
+      _speak(announcement);
+    }
+  }
+
   Future<bool> _ensurePermission({bool silent = false}) async {
     final enabled = await Geolocator.isLocationServiceEnabled();
     if (!enabled) {
@@ -633,6 +674,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (_autoMode && _shouldQueryAuto(pos)) {
       _fetchAutoLimit(pos);
+    }
+
+    // ── Announce real-time limit changes ────────────────────────────────────
+    // When the limit changes (entering a new road), announce it immediately
+    if (_autoMode && _limitKmh != null) {
+      _checkAndAnnounceSpeedLimitChange(
+        _limitKmh,
+        _autoRoadName,
+        false, // not a fallback (came from OSM query)
+      );
     }
 
     final rounded = smoothed.round();
