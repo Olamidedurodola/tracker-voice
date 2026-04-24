@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'map_matcher.dart';
+
 class SpeedLimitResult {
   final int? limitKmh;
   final String? rawTag;
@@ -23,6 +25,44 @@ class SpeedLimitResult {
 
 class SpeedLimitService {
   static const _endpoint = 'https://overpass-api.de/api/interpreter';
+  final MapMatcher _mapMatcher = MapMatcher();
+
+  /// Snap to the best road at (lat, lon) using map-matching with caching.
+  /// Returns a RoadSegment if found, null otherwise.
+  Future<RoadSegment?> snapToRoad(double lat, double lon) async {
+    // Check cache first
+    final cached = _mapMatcher.getCachedRoad(lat, lon);
+    if (cached != null) {
+      return cached;
+    }
+
+    // Fetch nearest road from OSM
+    final result = await fetchNearest(lat, lon);
+    if (result == null) {
+      _mapMatcher.cacheRoad(lat, lon, null);
+      return null;
+    }
+
+    // Convert SpeedLimitResult to RoadSegment for map-matching
+    final segment = RoadSegment(
+      roadName: result.roadName ?? 'Unknown',
+      highwayType: result.highwayType,
+      speedLimitKmh: result.limitKmh,
+      lat: lat,
+      lon: lon,
+      isDefault: result.isDefault,
+    );
+
+    // Apply map-matching hysteresis
+    final snapped = _mapMatcher.snapToRoad(segment, lat, lon, null);
+    _mapMatcher.cacheRoad(lat, lon, snapped);
+    return snapped;
+  }
+
+  /// Clear map-matching cache (call on tracking stop)
+  void clearCache() {
+    _mapMatcher.clearCache();
+  }
 
   Future<SpeedLimitResult?> fetchNearest(double lat, double lon) async {
     // First query: look for ways with explicit maxspeed
