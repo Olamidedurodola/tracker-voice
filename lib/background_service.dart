@@ -206,17 +206,20 @@ void onServiceStart(ServiceInstance service) async {
       final canRepeat =
           !first && now.difference(lastOver!) >= _overspeedRepeat;
       if (first) {
-        await tts.speak(firstOverspeedLine(diff, limitDisp));
+        // Fire-and-forget so GPS stream doesn't lag waiting for TTS
+        tts.speak(firstOverspeedLine(diff, limitDisp));
         lastOver = now;
       } else if (canRepeat) {
-        await tts.speak(repeatOverspeedLine(diff));
+        // Fire-and-forget
+        tts.speak(repeatOverspeedLine(diff));
         lastOver = now;
       }
       setNotif('Tracker Voice — OVER LIMIT',
           'You are $diff ${unitShort()} above the limit');
     } else {
       if (lastOver != null) {
-        await tts.speak('Within the speed limit.');
+        // Fire-and-forget
+        tts.speak('Within the speed limit.');
         lastOver = null;
       }
       setNotif(

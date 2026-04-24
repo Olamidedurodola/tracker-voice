@@ -743,11 +743,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _speak(String text) async {
+  void _speak(String text) {
+    // Fire-and-forget: don't await speak() so GPS stream doesn't lag.
     // On web, calling stop() when nothing is playing can interfere with the
     // unlocked audio context. Only interrupt if already mid-speech.
-    if (!kIsWeb) await _tts.stop();
-    await _tts.speak(text);
+    if (!kIsWeb) _tts.stop(); // don't await
+    _tts.speak(text).catchError((_) {
+      // TTS failed; swallow and continue (don't crash the GPS stream)
+    });
   }
 
   Future<void> _setUnit(SpeedUnit u) async {
