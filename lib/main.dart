@@ -568,6 +568,9 @@ class _HomeScreenState extends State<HomeScreen> {
     await _tts.stop();
     await WakelockPlus.disable();
 
+    // Clear map-matching cache
+    _limitService.clearCache();
+
     // Close any open over-limit streak before showing the summary
     if (_overLimitSince != null) {
       _totalOverLimitTime += DateTime.now().difference(_overLimitSince!);
@@ -773,21 +776,22 @@ class _HomeScreenState extends State<HomeScreen> {
     _lastAutoLon = pos.longitude;
     setState(() => _autoStatus = AutoStatus.searching);
     try {
-      final result =
-          await _limitService.fetchNearest(pos.latitude, pos.longitude);
+      // Use map-matching to snap to the best road (with hysteresis)
+      final snappedRoad =
+          await _limitService.snapToRoad(pos.latitude, pos.longitude);
       if (!mounted) return;
-      if (result == null) {
+      if (snappedRoad == null) {
         setState(() => _autoStatus = AutoStatus.offline);
-      } else if (!result.hasLimit) {
-        setState(() => _autoStatus = AutoStatus.noData);
       } else {
         setState(() {
-          _limitKmh = result.limitKmh;
-          _autoRoadName = result.roadName;
+          _limitKmh = snappedRoad.speedLimitKmh;
+          _autoRoadName = snappedRoad.roadName;
           _autoStatus = AutoStatus.found;
         });
-        await _prefs?.setInt(_prefLimitKmh, result.limitKmh!);
-        await _pushSettingsToService();
+        if (snappedRoad.speedLimitKmh != null) {
+          await _prefs?.setInt(_prefLimitKmh, snappedRoad.speedLimitKmh!);
+          await _pushSettingsToService();
+        }
       }
     } finally {
       _autoInFlight = false;

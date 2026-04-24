@@ -165,15 +165,16 @@ void onServiceStart(ServiceInstance service) async {
     lastAutoLat = pos.latitude;
     lastAutoLon = pos.longitude;
     try {
-      final result =
-          await limitService.fetchNearest(pos.latitude, pos.longitude);
-      if (result != null && result.hasLimit) {
-        limitKmh = result.limitKmh;
-        autoRoadName = result.roadName;
-        await prefs.setInt(_prefLimitKmh, result.limitKmh!);
+      // Use map-matching to snap to the best road (with hysteresis)
+      final snappedRoad =
+          await limitService.snapToRoad(pos.latitude, pos.longitude);
+      if (snappedRoad != null && snappedRoad.speedLimitKmh != null) {
+        limitKmh = snappedRoad.speedLimitKmh;
+        autoRoadName = snappedRoad.roadName;
+        await prefs.setInt(_prefLimitKmh, snappedRoad.speedLimitKmh!);
         service.invoke('autoLimit', {
-          'limitKmh': result.limitKmh,
-          'roadName': result.roadName,
+          'limitKmh': snappedRoad.speedLimitKmh,
+          'roadName': snappedRoad.roadName,
         });
       }
     } catch (_) {
@@ -301,6 +302,7 @@ void onServiceStart(ServiceInstance service) async {
     await activitySub?.cancel();
     activitySub = null;
     await tts.stop();
+    limitService.clearCache();
     try {
       await FlutterOverlayWindow.closeOverlay();
     } catch (_) {}
